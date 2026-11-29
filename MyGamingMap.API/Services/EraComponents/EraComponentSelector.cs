@@ -7,18 +7,11 @@ public static class EraComponentSelector
 {
     private static readonly IReadOnlyList<IEraComponentRule> Rules =
     [
-        // Quizzes — must come before their callout counterparts so ordering
-        // (quiz before callout) is preserved after any dedup pass.
-        new SingleDayQuizRule(),
-        new AbandonedQuizRule(),
-        new CompletedQuizRule(),
-
         new TopGamesRule(),
-        new TopAbandonedGamesRule(),
+        new AbandonedGamesRule(),
         new TopDevelopersRule(),
         new TopPublishersRule(),
         new TopFranchisesRule(),
-        new LongTailStartsRule(),
         new LongTailEndsRule(),
         new PlayedSoonAfterReleaseRule(),
         new PlayedLongAfterReleaseRule(),
@@ -45,17 +38,14 @@ public static class EraComponentSelector
     public static List<(Era Era, EraComponent Component)> SelectDiverse(
     IReadOnlyList<(Era Era, EraAnalytics Analytics)> eras,
     int maxTotal = 36, int perEraMin = 3, // enforces 6-36 components total
-    int minTypes = 6, // must include x of the 7 component types
+    int minTypes = 6, // map must include x of the 8 component types
     int maxPerTypePerEra = 2) // e.g. only x countdowns per era
     {
         // ── Stage A: build the candidate pool ────────────────────────────────
         // perEraMax is derived from maxTotal: split the budget evenly across
         // eras, clamped to [perEraMin, 8] so every era gets a shot but none
         // dominates.
-        var perEraMax = Math.Clamp(
-            (int)Math.Ceiling(maxTotal / (double)Math.Max(eras.Count, 1)),
-            perEraMin,
-            8);
+        var perEraMax = (int)Math.Ceiling(maxTotal / (double)Math.Max(eras.Count, 1));
 
         var pool = new List<(Era Era, IEraComponentRule Rule, EraComponent C, double Strength, string Type)>();
 
@@ -179,12 +169,13 @@ public static class EraComponentSelector
 
     private static string TypeKey(EraComponent c) => c switch
     {
-        QuizComponent => "quiz",
         CalloutComponent => "callout",
         CountdownComponent => "countdown",
         GridComponent => "grid",
         DonutChartComponent => "donut",
         BarChartComponent => "bar",
+        DroughtComponent => "drought",
+        QuizComponent => "quiz",
         TimelineComponent => "timeline",
         _ => c.GetType().Name,
     };

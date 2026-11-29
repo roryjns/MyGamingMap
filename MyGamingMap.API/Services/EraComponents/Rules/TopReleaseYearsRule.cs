@@ -6,6 +6,7 @@ public sealed class TopReleaseYearsRule : IEraComponentRule
 {
     private const double MinScore = 0.2;
     private const int MinNonZeroYears = 2;
+    private const int MinGamesForChart = 5;
 
     public string DataSource => "bar:release-years";
 
@@ -33,6 +34,13 @@ public sealed class TopReleaseYearsRule : IEraComponentRule
             return false;
         }
 
+        var maxYear = nonZero.Max(o => o.Value);
+        if (maxYear < MinGamesForChart)
+        {
+            Log(era, $"ineligible (max year {maxYear} < {MinGamesForChart})");
+            return false;
+        }
+
         var score = IEraComponentRule.ScoreMetric(nonZero, o => o.Value);
         if (score < MinScore)
         {
@@ -50,14 +58,14 @@ public sealed class TopReleaseYearsRule : IEraComponentRule
 
         return new BarChartComponent
         {
-            Basis = ComponentBasis.ReleaseYearsByGamesPlayed,
+            Title = "Your Top Release Years",
             Description = Describe(ordered),
             Entries = [.. ordered
-                .Select(o => new BarChartEntry
+                .Select(o => new ChartEntry
                 {
                     Label = o.Label,
                     Value = o.Value,
-                    Unit = "games",
+                    Unit = o.Value != 1 ? "games": "game",
                 })],
         };
     }

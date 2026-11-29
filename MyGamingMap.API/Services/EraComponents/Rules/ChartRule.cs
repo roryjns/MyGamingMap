@@ -6,10 +6,11 @@ public abstract class ChartRule : IEraComponentRule
 {
     protected abstract string EntityKey { get; }
     protected abstract IReadOnlyList<(string Label, int Value)> Slices(EraAnalytics era);
-    protected abstract ComponentBasis Basis { get; }
+    protected abstract string Title { get; }
     protected abstract string DescriptionFor(IReadOnlyList<(string Label, int Value)> slices);
     protected abstract string Unit { get; }
 
+    private const int MinGamesForChart = 5;
     private const int MinEntries = 2;
     private const int DonutMaxSlices = 5;
 
@@ -21,11 +22,23 @@ public abstract class ChartRule : IEraComponentRule
     public bool IsEligible(EraAnalytics era)
     {
         var slices = ChartMerge.Merge(Slices(era));
+
         if (slices.Count < MinEntries)
         {
             Log(era, slices.Count, $"ineligible (< {MinEntries})");
             return false;
         }
+
+        // A chart where every slice is 1-2 games is a list of ties, not a story.
+        // Require at least one slice to have a meaningful number of games.
+        var maxSlice = slices.Max(s => s.Value);
+        if (maxSlice < MinGamesForChart)
+        {
+            Log(era, slices.Count,
+                $"ineligible (max slice {maxSlice} < {MinGamesForChart})");
+            return false;
+        }
+
         Log(era, slices.Count, slices.Count <= DonutMaxSlices ? "donut" : "bar");
         return true;
     }
@@ -33,30 +46,30 @@ public abstract class ChartRule : IEraComponentRule
     public EraComponent Build(EraAnalytics era)
     {
         var slices = ChartMerge.Merge(Slices(era));
-        return slices.Count <= DonutMaxSlices ? BuildDonut(slices) : BuildBar(slices);
+
+        // Map the tuple to the unified ChartEntry DTO
+        var entries = slices.Select(s => new ChartEntry
+        {
+            Label = s.Label,
+            Value = s.Value,
+            Unit = s.Value == 1 && string.Equals(Unit, "games", StringComparison.OrdinalIgnoreCase) ? "game" : Unit,
+        }).ToList();
+
+        // Return the specific component type based on the number of slices
+        return slices.Count <= DonutMaxSlices
+            ? new DonutChartComponent
+            {
+                Title = Title,
+                Description = DescriptionFor(slices),
+                Entries = entries,
+            }
+            : new BarChartComponent
+            {
+                Title = Title,
+                Description = DescriptionFor(slices),
+                Entries = entries,
+            };
     }
-
-    private DonutChartComponent BuildDonut(IReadOnlyList<(string Label, int Value)> slices) =>
-        new()
-        {
-            Basis = Basis,
-            Description = DescriptionFor(slices),
-            Entries = [.. slices.Select(s => new DonutChartEntry
-            {
-                Label = s.Label, Value = s.Value, Unit = Unit,
-            })],
-        };
-
-    private BarChartComponent BuildBar(IReadOnlyList<(string Label, int Value)> slices) =>
-        new()
-        {
-            Basis = Basis,
-            Description = DescriptionFor(slices),
-            Entries = [.. slices.Select(s => new BarChartEntry
-            {
-                Label = s.Label, Value = s.Value, Unit = Unit,
-            })],
-        };
 
     private void Log(EraAnalytics era, int count, string decision) =>
         Console.WriteLine(

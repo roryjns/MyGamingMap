@@ -9,11 +9,11 @@ public abstract class CardinalityRule<T> : IEraComponentRule
 
     protected abstract IReadOnlyList<T> Entities(EraAnalytics era);
     protected abstract EnrichedPlayerGame? RepresentativeGame(EraAnalytics era, T entity);
-    protected abstract ComponentBasis GetBasis(RankingMetric metric);
+    protected abstract string Title { get; }
     protected abstract string DescriptionFor(RankingMetric metric);
 
-    /// Stat shown under each entry in the callout. "412 hours", "3 games", etc.
-    protected abstract string CalloutStatLabel(EraAnalytics era, T entity);
+    // Changed from a single string to a list of Stats, allowing for multiple stats per card
+    protected abstract List<Stat> BuildStats(EraAnalytics era, T entity, RankingMetric metric);
 
     private const int CalloutMax = 4;
     private const int CountdownMax = 10;
@@ -63,21 +63,26 @@ public abstract class CardinalityRule<T> : IEraComponentRule
 
     private CalloutComponent BuildCallout(EraAnalytics era, IReadOnlyList<T> all)
     {
-        var ordered = all.OrderByDescending(e => e.HoursPlayed).ToList();
+        var shuffled = all
+            .OrderBy(_ => Random.Shared.Next())
+            .ToList();
 
-        var entries = ordered
-            .Select(e => new CalloutEntry
+        var entries = shuffled
+            .Select(e =>
             {
-                Label = e.Name,
-                Game = RepresentativeGame(era, e),
-                Value = e.HoursPlayed,
-                Unit = "hours",
+                var repGame = RepresentativeGame(era, e);
+                return new CalloutEntry
+                {
+                    Label = e.Name,
+                    ImageUrl = repGame?.IGDBGame?.CoverId, // Pull game cover for the representative image
+                    Stats = BuildStats(era, e, RankingMetric.Hours),
+                };
             })
             .ToList();
 
         return new CalloutComponent
         {
-            Basis = GetBasis(RankingMetric.Hours),
+            Title = Title,
             Description = DescriptionFor(RankingMetric.Hours),
             Entries = entries,
         };
@@ -88,34 +93,46 @@ public abstract class CardinalityRule<T> : IEraComponentRule
         var (hours, games) = Scores(all);
         var metric = hours >= games ? RankingMetric.Hours : RankingMetric.GamesPlayed;
 
-        var key = metric == RankingMetric.Hours
-            ? (Func<T, double>)(e => e.HoursPlayed)
+        Func<T, double> key = metric == RankingMetric.Hours
+            ? e => e.HoursPlayed
             : e => e.GamesPlayed;
 
         var total = all.Sum(key);
-        var unit = metric == RankingMetric.Hours ? "hours" : "games played";
 
-        var entries = all
-            .OrderByDescending(key)
-            .Take(CountdownMax)
-            .Select((e, idx) =>
+        var ordered = all.OrderByDescending(key).Take(CountdownMax).ToList();
+
+        var entries = new List<CountdownEntry>(ordered.Count);
+        double? prevValue = null;
+        int prevRank = 0;
+
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            var e = ordered[i];
+            var value = key(e);
+
+            // Competition ranking: ties share the best rank, next rank skips.
+            int rank = (prevValue is not null && value == prevValue) ? prevRank : i + 1;
+
+            prevValue = value;
+            prevRank = rank;
+
+            var repGame = RepresentativeGame(era, e);
+
+            entries.Add(new CountdownEntry
             {
-                var value = key(e);
-                return new CountdownEntry
-                {
-                    Rank = idx + 1,
-                    Label = e.Name,
-                    Game = RepresentativeGame(era, e),
-                    Value = value,
-                    Unit = unit,
-                    Share = total > 0 ? value / total : null,
-                };
-            })
-            .ToList();
+                Rank = rank,
+                Label = e.Name,
+                ImageUrl = repGame?.IGDBGame?.CoverId,
+                Stats = BuildStats(era, e, metric),
+                Share = total > 0 ? value / total : null,
+            });
+        }
+
+        entries.Reverse();
 
         return new CountdownComponent
         {
-            Basis = GetBasis(metric),
+            Title = Title,
             Description = DescriptionFor(metric),
             Entries = entries,
         };

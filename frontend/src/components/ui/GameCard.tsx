@@ -1,135 +1,238 @@
-import { Box, Heading, Image, Text } from "@chakra-ui/react"
-import ps4Logo from "../../assets/PS4 Logo.png";
-import ps5Logo from "../../assets/PS5 Logo.png";
+import { Box, Flex, Text, Image } from "@chakra-ui/react"
+import { useState, useEffect } from "react"
+import { FaClock, FaPlay, FaCalendarDays, FaTrophy } from "react-icons/fa6"
+import { IoGameController } from "react-icons/io5";
+import { MdTimeline } from "react-icons/md";
+import ps4Logo from "../../assets/PS4 Logo.png"
+import ps5Logo from "../../assets/PS5 Logo.png"
 
-type GameCardProps = {
-  game: any
+export type Stat = { value: number; unit: string, label?: string | null }
 
-  width?: string
-  borderRadius?: string
-  borderWidth?: string
+export type GameCardProps = {
+    label: string
+    imageUrl?: string | null
+    stats: Stat[]
+    platforms?: string[]
+    rank?: number
+    share?: number
+    isTop?: boolean
+    onClick?: () => void
+    className?: string
+    color?: string
 
-  showOverlay?: boolean
-  showName?: boolean
-  showDevelopers?: boolean
-  showReviewRating?: boolean
-  showPlayHours?: boolean
-  showSessions?: boolean
-  showDateRange?: boolean
+    // Visual state props
+    isDealt?: boolean      // Controls the slide-in animation
+    isRevealed?: boolean   // Controls the flip state (defaults false)
+    isActive?: boolean     // Resets the flip when swiped away
+    canReveal?: boolean    // Controls if the card is allowed to be clicked
 }
 
-const getIgdbImageUrl = (imageId: string) =>
-  `https://images.igdb.com/igdb/image/upload/t_cover_med/${imageId}.webp`
+function getStatIcon(unit: string) {
+    const u = unit.toLowerCase()
+    if (u.includes("hours")) return <FaClock />
+    if (u.includes("sessions")) return <FaPlay />
+    if (u.includes("day run")) return <MdTimeline />
+    if (u.includes("game")) return <IoGameController />
+    if (u.includes("complete")) return <FaTrophy />
+    if (u.includes("day") || u.includes("played") || u.includes("release")) return <FaCalendarDays />
+}
 
 export function GameCard({
-  game,
-  width = "135px",
-  borderRadius = "1px",
-  borderWidth = "1px solid var(--chakra-colors-border)",
-  showOverlay = false,
-  showName = false,
-  showDevelopers = false,
-  showReviewRating = false,
-  showPlayHours = false,
-  showSessions = false,
-  showDateRange = false,
+    label,
+    imageUrl,
+    stats,
+    platforms,
+    rank,
+    isTop,
+    onClick,
+    className = "game-card",
+    color = "brand.yellow",
+    isDealt = true,        // Default to true for cases where we don't need a deal animation
+    isRevealed = false,
+    isActive = true,
+    canReveal = true
 }: GameCardProps) {
-  const playerGame = game.playerGame
+    const [imageError, setImageError] = useState(false)
+    const [isFlipped, setIsFlipped] = useState(isRevealed)
 
-  return (
-    <Box className="game-card" width={width} borderRadius={borderRadius} >
-      <Box className="game-card-inner">
-        <Box className="game-card-front" borderRadius={borderRadius} borderWidth={borderWidth}>
-          <Image
-            src={getIgdbImageUrl(playerGame.imageUrl)}
-            alt={playerGame.name}
-            width="100%"
-            height="100%"
-            objectFit="cover"
-            loading="lazy"
-            decoding="async"
-          />
-          {showOverlay && (
-            <Box className="game-card-overlay">
-              <Text
-                className="game-card-number"
-                fontSize="xs"
-                bg="bg.muted"
-                color="fg"
-                borderRadius="6px"
-                px="1"
-                py="0"
-                display="inline-block"
-              >
-                #1
-              </Text>
-              <Box className="platform-logos">
-                {playerGame.platform === "PS4" && (
-                  <Image src={ps4Logo} alt="PS4" className="platform-logo" />
-                )}
-                {playerGame.platform === "PS5" && (
-                  <Image src={ps5Logo} alt="PS5" className="platform-logo" />
-                )}
-                <Image src={ps4Logo} alt="PS4" className="platform-logo" />
-              </Box>
+    // Sync internal flip state with parent
+    useEffect(() => {
+        setIsFlipped(isRevealed)
+    }, [isRevealed])
+
+    // Reset flip if the slide becomes inactive
+    useEffect(() => {
+        if (!isActive) setIsFlipped(false)
+    }, [isActive])
+
+    const imageSrc = imageUrl
+        ? (imageUrl.startsWith("http") ? imageUrl : `https://images.igdb.com/igdb/image/upload/t_720p/${imageUrl}.jpg`)
+        : null
+
+    const getPlatformLogo = (platform: string) => {
+        if (platform === "PS4") return <Image src={ps4Logo} alt="PS4" w="100%" h="100%" objectFit="contain" />
+        if (platform === "PS5") return <Image src={ps5Logo} alt="PS5" w="100%" h="100%" objectFit="contain" />
+        return null
+    }
+
+    const handleCardClick = () => {
+        if (isDealt && !isFlipped && canReveal) {
+            setIsFlipped(true)
+        }
+        if (onClick && isDealt) {
+            onClick()
+        }
+    }
+
+    return (
+        <Box
+            w="130px"
+            h="273px"
+            className={className}
+            style={{ perspective: "1000px" }}
+            onClick={handleCardClick}
+            // The deal animation relies on isDealt
+            opacity={isDealt ? 1 : 0}
+            transform={isDealt ? "translateY(0)" : "translateY(30px)"}
+            transition="opacity 0.15s ease-out, transform 0.15s ease-out"
+            cursor={isDealt && !isFlipped && canReveal ? "pointer" : "default"}
+            _hover={isDealt && !isFlipped && canReveal ? { transform: "translateY(-5px)" } : undefined}
+        >
+            <Box
+                w="100%"
+                h="100%"
+                position="relative"
+                style={{
+                    transformStyle: "preserve-3d",
+                    transition: "transform 0.6s cubic-bezier(0.4, 0.2, 0.2, 1)",
+                    transform: isFlipped ? "rotateY(180deg)" : "rotateY(0deg)",
+                }}
+            >
+                {/* FRONT OF CARD (Face Down) */}
+                <Box
+                    position="absolute"
+                    w="100%"
+                    h="100%"
+                    borderRadius="xl"
+                    overflow="hidden"
+                    bg="#0b163d"
+                    color={color}
+                    borderWidth="2px"
+                    borderColor={canReveal ? "currentColor" : "transparent"}
+                    boxShadow="0 4px 12px rgba(0,0,0,0.3)"
+                    display="flex"
+                    alignItems="center"
+                    justifyContent="center"
+                    style={{ backfaceVisibility: "hidden" }}
+                    backgroundImage="radial-gradient(circle at 50% 50%, rgba(222, 189, 43, 0.1) 0%, transparent 60%)"
+                    transition="box-shadow 0.3s, border-color 0.3s"
+                    _hover={canReveal && !isFlipped ? {
+                        boxShadow: "0 0 10px 5px currentColor, inset 0 0 10px currentColor",
+                    } : undefined}
+                >
+                    <Text
+                        fontSize={rank !== undefined ? "2xl" : "4xl"}
+                        fontWeight="bold"
+                        color="currentColor"
+                        opacity={canReveal ? 1 : 0.3}
+                    >
+                        {rank !== undefined ? `#${rank}` : "?"}
+                    </Text>
+                </Box>
+
+                {/* BACK OF CARD (Revealed) */}
+                <Box
+                    position="absolute"
+                    w="100%"
+                    h="100%"
+                    style={{ backfaceVisibility: "hidden", transform: "rotateY(180deg)" }}
+                >
+                    <Box
+                        position="relative"
+                        w="100%"
+                        h="100%"
+                        borderRadius="xl"
+                        overflow="hidden"
+                        boxShadow={isTop ? "0 0 10px 1px currentColor" : "0 8px 16px rgba(0,0,0,0.1)"}
+                        borderWidth={isTop ? "2px" : "1px"}
+                        borderColor={isTop ? "currentColor" : "transparent"}
+                        bg="#0b163d"
+                    >
+                        {/* Rank Badge */}
+                        {rank !== undefined && (
+                            <Flex
+                                position="absolute"
+                                top={1}
+                                left={1}
+                                w="30px"
+                                h="30px"
+                                borderRadius="full"
+                                bg={isTop ? "brand.yellow" : "whiteAlpha.900"}
+                                color="brand.dark_blue"
+                                align="center"
+                                justify="center"
+                                fontWeight="bold"
+                                fontSize="md"
+                                zIndex={2}
+                            >
+                                {rank}
+                            </Flex>
+                        )}
+
+                        {/* Image Area */}
+                        <Box w="100%" h="173px" position="relative" bg="black">
+                            {imageSrc && !imageError && (
+                                <Image
+                                    src={imageSrc}
+                                    alt={label}
+                                    w="100%"
+                                    h="100%"
+                                    objectFit="cover"
+                                    onError={() => setImageError(true)}
+                                />
+                            )}
+
+                            {/* Platform Badges */}
+                            {platforms && platforms.length > 0 && (
+                                <Flex position="absolute" right={1} bottom={0.5} gap={2} zIndex={2} justify="space-between">
+                                    {platforms.map((platform, i) => {
+                                        const logo = getPlatformLogo(platform)
+                                        if (!logo) return null
+                                        return (
+                                            <Flex key={i} h="20px" w="auto" borderRadius="sm" overflow="hidden">
+                                                {logo}
+                                            </Flex>
+                                        )
+                                    })}
+                                </Flex>
+                            )}
+
+                            <Box position="absolute" bottom={0} w="100%" h="40%" bg="linear-gradient(to top, #0b163d 0%, transparent 100%)" pointerEvents="none" />
+                        </Box>
+
+                        {/* Content */}
+                        <Flex direction="column" px={1.5} py={2} h="100px" justify="center" align="center" color="white" gap={1}>
+                            <Text fontWeight="bold" textAlign="center" lineClamp={2} fontSize="sm" lineHeight="1.3" w="100%">
+                                {label}
+                            </Text>
+                            <Flex direction="column" gap={0.5} w="100%">
+                                {stats?.slice(0, 2).map((stat, index) => (
+                                    <Flex key={index} align="center" justify="center" gap={1} fontSize="sm" color="gray.300">
+                                        {!stat.label && (
+                                            <Box color="gray.400" fontSize="sm" pr={1}>
+                                                {getStatIcon(stat.unit)}
+                                            </Box>
+                                        )}
+                                        <Text>
+                                            {stat.label ? stat.label : `${stat.value.toString()} ${stat.unit}`}
+                                        </Text>
+                                    </Flex>
+                                ))}
+                            </Flex>
+                        </Flex>
+                    </Box>
+                </Box>
             </Box>
-          )}
         </Box>
-
-        <Box className="game-card-back" borderRadius={borderRadius} borderWidth="1px solid var(--chakra-colors-border)" >
-          <Box p="3" height="100%" display="flex" flexDirection="column">
-            {showName && (
-              <Heading size="sm" lineClamp="3">{playerGame.name}</Heading>
-            )}
-
-            {showDevelopers && (
-              <Text fontSize="xs" lineClamp="2">{game.igdbGame?.developers?.join(", ") ?? ""}</Text>
-            )}
-
-            {showReviewRating && game.igdbGame?.reviewRating != null && (
-              <Box flex="1" display="flex" alignItems="center" justifyContent="center">
-                <Text textAlign="center" fontSize="lg" fontWeight="bold" >{game.igdbGame?.reviewRating.toFixed(1)}%</Text>
-              </Box>
-            )}
-
-            <Box mt="auto">
-              {showPlayHours && (
-                <Text fontSize="xs">
-                  {playerGame.playHours != null
-                    ? `${Math.round(playerGame.playHours).toLocaleString()} hrs`
-                    : ""}
-                </Text>
-              )}
-
-              {showSessions && (
-                <Text fontSize="xs">
-                  {playerGame.playCount != null
-                    ? `${playerGame.playCount.toLocaleString()} sessions`
-                    : ""}
-                </Text>
-              )}
-
-              {showDateRange &&
-                playerGame.firstPlayed != null &&
-                playerGame.lastPlayed != null && (
-                  <Text fontSize="xs">
-                    {new Date(playerGame.firstPlayed).toLocaleDateString("en-GB", {
-                      day: "numeric",
-                      month: "numeric",
-                      year: "2-digit",
-                    })}
-                    {" - "}
-                    {new Date(playerGame.lastPlayed).toLocaleDateString("en-GB", {
-                      day: "numeric",
-                      month: "numeric",
-                      year: "2-digit",
-                    })}
-                  </Text>
-                )}
-            </Box>
-          </Box>
-        </Box>
-      </Box>
-    </Box>
-  )
+    )
 }

@@ -13,12 +13,7 @@ public sealed class TopPublishersRule : CardinalityRule<CompanyAnalytic>
         EraAnalytics era, CompanyAnalytic p) =>
         IEraComponentRule.FindRepresentativeGame(era, publisher: p.Name);
 
-    protected override ComponentBasis GetBasis(RankingMetric metric) => metric switch
-    {
-        RankingMetric.Hours => ComponentBasis.PublishersByHours,
-        RankingMetric.GamesPlayed => ComponentBasis.PublishersByGames,
-        _ => throw new ArgumentOutOfRangeException(nameof(metric)),
-    };
+    protected override string Title => "Your Top Publishers";
 
     protected override string DescriptionFor(RankingMetric metric) => metric switch
     {
@@ -27,6 +22,21 @@ public sealed class TopPublishersRule : CardinalityRule<CompanyAnalytic>
         _ => "Top publishers",
     };
 
-    protected override string CalloutStatLabel(EraAnalytics era, CompanyAnalytic d)
-        => $"{d.HoursPlayed:F0} hours";
+    // Replaces the old CalloutStatLabel method
+    protected override List<Stat> BuildStats(EraAnalytics era, CompanyAnalytic p, RankingMetric metric)
+    {
+        return
+        [
+            new Stat
+            {
+                Value = Math.Floor(p.HoursPlayed),
+                Unit = "hours"
+            },
+            new Stat
+            {
+                Value = p.GamesPlayed,
+                Unit = p.GamesPlayed > 1 ? "games" : "game"
+            }
+        ];
+    }
 }

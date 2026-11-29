@@ -6,11 +6,11 @@ public abstract class BarChartRule : IEraComponentRule
 {
     protected abstract string EntityKey { get; }
     protected abstract IReadOnlyList<(string Label, int Value)> Bars(EraAnalytics era);
-    protected abstract ComponentBasis Basis { get; }
+    protected abstract string Title { get;}
     protected abstract string DescriptionFor(IReadOnlyList<(string Label, int Value)> bars);
 
     private const int MinEntries = 6;
-    private const int MaxEntries = 10;
+    private const int MaxEntries = 11;
     private const double OtherThreshold = 0.05;
 
     public string DataSource => $"bar:{EntityKey}";
@@ -35,14 +35,14 @@ public abstract class BarChartRule : IEraComponentRule
         var bars = Merge(Bars(era));
         return new BarChartComponent
         {
-            Basis = Basis,
+            Title = Title,
             Description = DescriptionFor(bars),
             Entries = [.. bars
                 .OrderByDescending(b => b.Value)
                 .Take(MaxEntries)
-                .Select(b => new BarChartEntry
+                .Select(b => new ChartEntry
                 {
-                    Label = b.Label, Value = b.Value, Unit = "games",
+                    Label = b.Label, Value = b.Value, Unit =  b.Value != 1 ? "games": "game",
                 })],
         };
     }

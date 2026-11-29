@@ -1,5 +1,5 @@
 import { Box, Flex, Heading, Text } from "@chakra-ui/react"
-import { GameCard } from "./ui/GameCard"
+import { TierListCard } from "./ui/TierListCard"
 import { AnimatedProgressCircle } from "./ui/AnimatedStatCircle"
 import { AnimatedStamp } from "./ui/AnimatedStamp"
 import { useEffect, useRef, useState } from "react"
@@ -67,7 +67,7 @@ function TierRow({
                             }
                             animationDelay={`${delay}ms`}
                         >
-                            <GameCard game={game} width="81px" borderRadius="0" borderWidth="0" showReviewRating />
+                            <TierListCard label={game.label} coverId={game.coverId} reviewRating={game.reviewRating} />
                         </Box>
                     )
                 })}
@@ -78,18 +78,18 @@ function TierRow({
 
 export function TierList({ ratingTiers, averageReviewRating, averageReviewTier }: TierListProps) {
     const tierColors: Record<string, string> = {
-        S: "purple.500",
+        S: "brand.purple",
         A: "brand.blue",
         B: "brand.green",
         C: "brand.yellow",
-        D: "orange.500",
+        D: "brand.orange",
         E: "brand.red",
         F: "red.500",
     }
 
     return (
         <Box>
-            <Box mb="12" textAlign="center">
+            <Box mb="8" textAlign="center">
                 <Heading className="page-title">Tier List</Heading>
                 <Text className="page-subtitle">Your games, ranked.</Text>
             </Box>
@@ -98,12 +98,14 @@ export function TierList({ ratingTiers, averageReviewRating, averageReviewTier }
                 overflow="hidden"
                 borderRadius="xl"
                 borderWidth="1px"
+                maxWidth="120rem"
+                mx="auto"
             >
                 {ratingTiers.map((tier) => (
                     <TierRow
                         key={tier.name}
                         tier={tier}
-                        color={tierColors[tier.name] ?? "gray.500"}
+                        color={tierColors[tier.name] ?? "fg.muted"}
                     />
                 ))}
             </Box>

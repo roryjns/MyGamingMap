@@ -11,6 +11,8 @@ public class PlayerGame
 
     public int? ConceptId { get; set; }
 
+    public string? GameHubCoverUrl { get; set; }
+
     public string? ImageUrl { get; set; }
 
     public double? PlayHours { get; set; }

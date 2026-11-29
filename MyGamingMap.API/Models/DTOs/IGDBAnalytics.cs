@@ -128,7 +128,14 @@ public class TierList
 
 public class ReviewRatingTier : CategoryAnalytic
 {
-    [JsonIgnore] public List<EnrichedPlayerGame> Games { get; set; } = [];
+    public List<TierListEntry> Games { get; set; } = [];
+}
+
+public class TierListEntry
+{
+    public required string Label { get; init; }
+    public string? CoverId { get; init; }
+    public required double ReviewRating { get; init; }
 }
 
 public class ReleaseGapGame

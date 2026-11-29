@@ -5,6 +5,7 @@ using MyGamingMap.API.Models.DTOs;
 public sealed class TopGameModesRule : IEraComponentRule
 {
     private const double MinScore = 0.2;
+    private const int MinGamesForChart = 5;
 
     public string DataSource => "donut:game-mode-share";
 
@@ -18,6 +19,13 @@ public sealed class TopGameModesRule : IEraComponentRule
         if (slices.Count == 0)
         {
             Log(era, "ineligible (no game modes)");
+            return false;
+        }
+
+        var maxSlice = slices.Max(s => s.Value);
+        if (maxSlice < MinGamesForChart)
+        {
+            Log(era, $"ineligible (max slice {maxSlice} < {MinGamesForChart})");
             return false;
         }
 
@@ -38,14 +46,14 @@ public sealed class TopGameModesRule : IEraComponentRule
 
         return new DonutChartComponent
         {
-            Basis = ComponentBasis.GameModesByGamesPlayed,
+            Title = "The Game Mode Split",
             Description = Describe(slices),
             Entries = [.. slices
-                .Select(s => new DonutChartEntry
+                .Select(s => new ChartEntry
                 {
                     Label = s.Label,
                     Value = s.Value,
-                    Unit = "games",
+                    Unit = s.Value > 1 ? "games": "game",
                 })],
         };
     }
@@ -58,9 +66,9 @@ public sealed class TopGameModesRule : IEraComponentRule
     private static string Describe(List<(string Label, int Value)> slices)
     {
         var total = slices.Sum(s => s.Value);
-        var dominant = slices.OrderByDescending(s => s.Value).First();
-        var share = dominant.Value / (double)total;
-        return $"{share:P0} of the games you played were {dominant.Label}.";
+        var (Label, Value) = slices.OrderByDescending(s => s.Value).First();
+        var share = Value / (double)total;
+        return $"{share:P0} of the games you played were {Label.ToLower()}.";
     }
 
     private void Log(EraAnalytics era, string decision) =>

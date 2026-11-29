@@ -45,6 +45,8 @@ public static class EnrichedGameHelper
 
                             ConceptId = group.Key,
 
+                            GameHubCoverUrl = representative.PlayerGame.GameHubCoverUrl,
+
                             ImageUrl = representative.PlayerGame.ImageUrl,
 
                             // Recalculate aggregated gameplay data.

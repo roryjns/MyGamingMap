@@ -7,17 +7,21 @@ public abstract class GameListRule : IEraComponentRule
     protected abstract string EntityKey { get; }
     protected abstract IReadOnlyList<EnrichedPlayerGame> Games(EraAnalytics era);
 
-    protected abstract ComponentBasis Basis { get; }
-    protected abstract string DescriptionFor(bool grid);
-    protected abstract (double? Value, string? Unit) CalloutStat(EnrichedPlayerGame g);
+    protected abstract string Title { get; }
+    protected abstract string Description { get; }
+
+    // Updated to return a list of stats instead of a single tuple
+    protected abstract List<Stat> CalloutStats(EnrichedPlayerGame g);
+
     protected abstract GridEntry ToGridEntry(EnrichedPlayerGame g);
 
     private const int CalloutMax = 4;
-    private const int GridMax = 30;
+    private const int GridMax = 48;
     protected virtual int GridStrengthMax => GridMax;
+    protected virtual IEnumerable<EnrichedPlayerGame> Ordered(IReadOnlyList<EnrichedPlayerGame> all) => all;
 
     public string DataSource => $"gamelist:{EntityKey}";
-    
+
     public double Strength(EraAnalytics era) =>
         IEraComponentRule.CountStrength(Games(era).Count, GridStrengthMax);
 
@@ -46,19 +50,14 @@ public abstract class GameListRule : IEraComponentRule
     private CalloutComponent BuildCallout(IReadOnlyList<EnrichedPlayerGame> all) =>
         new()
         {
-            Basis = Basis,
-            Description = DescriptionFor(grid: false),
+            Title = Title,
+            Description = Description,
             Entries = [.. all
-                .Select(g =>
+                .Select(g => new CalloutEntry
                 {
-                    var (value, unit) = CalloutStat(g);
-                    return new CalloutEntry
-                    {
-                        Label = g.PlayerGame.Name,
-                        Game = g,
-                        Value = value,
-                        Unit = unit,
-                    };
+                    Label = g.PlayerGame.Name,
+                    ImageUrl = g.IGDBGame?.CoverId, // Populate the image
+                    Stats = CalloutStats(g),        // Call the new list-returning method
                 })
             ]
         };
@@ -67,9 +66,9 @@ public abstract class GameListRule : IEraComponentRule
     {
         return new()
         {
-            Basis = Basis,
-            Description = DescriptionFor(grid: true),
-            Entries = [.. all.Select(ToGridEntry).Take(GridMax)],
+            Title = Title,
+            Description = Description,
+            Entries = [.. Ordered(all).Select(ToGridEntry)],
         };
     }
 

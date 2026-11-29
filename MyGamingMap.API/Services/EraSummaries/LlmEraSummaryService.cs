@@ -28,7 +28,7 @@ public sealed class LlmEraSummaryService(IChatClient client, ILogger<LlmEraSumma
                 new ChatOptions
                 {
                     ResponseFormat = ChatResponseFormat.ForJsonSchema<EraSummariesResponse>(),
-                    Temperature = 0.5f,
+                    Temperature = 0.6f,
                 },
                 cancellationToken: ct);
 
@@ -151,7 +151,12 @@ public sealed class LlmEraSummaryService(IChatClient client, ILogger<LlmEraSumma
     actually played, at least two named titles, rather than the shape of
     the playstyle?
 
-    Each sentence should name a game from the facts, or describe a behaviour
+    4. When you name a game, say what made it notable: a share of playtime,
+    a platinum, an acclaimed status. "You played X" is not enough. "X took
+    a meaningful share", "X earned a platinum", "X was the acclaimed
+    pickup" — pick the reason from the fact list and attach it.
+
+    5. Each sentence should name a game from the facts, or describe a behaviour
     visible in the facts ("cleared in sequence", "started more than you
     finished", "returned to one server"). Abstract characterisations ("diffuse
     focus", "impressive count") are not a substitute for a fact.
@@ -294,6 +299,8 @@ public sealed class LlmEraSummaryService(IChatClient client, ILogger<LlmEraSumma
     playtime", "nearly half your time", "a long stretch". Platinums may be
     named as a number ("39 platinums") because the count is itself the story;
     nothing else should.
+    - Don't spell outnumbers. Write "12 platinums", "39 platinums", "8
+    platinums" - digits, not words.
 
     # Output
 

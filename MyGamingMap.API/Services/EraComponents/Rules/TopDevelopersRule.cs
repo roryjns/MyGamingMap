@@ -13,12 +13,7 @@ public sealed class TopDevelopersRule : CardinalityRule<CompanyAnalytic>
         EraAnalytics era, CompanyAnalytic d) =>
         IEraComponentRule.FindRepresentativeGame(era, developer: d.Name);
 
-    protected override ComponentBasis GetBasis(RankingMetric metric) => metric switch
-    {
-        RankingMetric.Hours => ComponentBasis.DevelopersByHours,
-        RankingMetric.GamesPlayed => ComponentBasis.DevelopersByGames,
-        _ => throw new ArgumentOutOfRangeException(nameof(metric)),
-    };
+    protected override string Title => "Your Top Developers";
 
     protected override string DescriptionFor(RankingMetric metric) => metric switch
     {
@@ -27,6 +22,20 @@ public sealed class TopDevelopersRule : CardinalityRule<CompanyAnalytic>
         _ => "Top developers",
     };
 
-    protected override string CalloutStatLabel(EraAnalytics era, CompanyAnalytic d)
-        => $"{d.HoursPlayed:F0} hours";
+    protected override List<Stat> BuildStats(EraAnalytics era, CompanyAnalytic d, RankingMetric metric)
+    {
+        return
+        [
+            new Stat
+            {
+                Value = Math.Floor(d.HoursPlayed),
+                Unit = "hours"
+            },
+            new Stat
+            {
+                Value = d.GamesPlayed,
+                Unit = d.GamesPlayed > 1 ? "games" : "game"
+            }
+        ];
+    }
 }

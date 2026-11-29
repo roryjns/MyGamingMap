@@ -13,12 +13,7 @@ public sealed class TopFranchisesRule : CardinalityRule<FranchiseAnalytic>
         EraAnalytics era, FranchiseAnalytic f) =>
         IEraComponentRule.FindRepresentativeGame(era, franchise: f.Name);
 
-    protected override ComponentBasis GetBasis(RankingMetric metric) => metric switch
-    {
-        RankingMetric.Hours       => ComponentBasis.FranchisesByHours,
-        RankingMetric.GamesPlayed => ComponentBasis.FranchisesByGames,
-        _ => throw new ArgumentOutOfRangeException(nameof(metric)),
-    };
+    protected override string Title => "Your Top Franchises";
 
     protected override string DescriptionFor(RankingMetric metric) => metric switch
     {
@@ -27,6 +22,19 @@ public sealed class TopFranchisesRule : CardinalityRule<FranchiseAnalytic>
         _ => "Top franchises",
     };
 
-    protected override string CalloutStatLabel(EraAnalytics era, FranchiseAnalytic d)
-        => $"{d.HoursPlayed:F0} hours";
+    protected override List<Stat> BuildStats(EraAnalytics era, FranchiseAnalytic f, RankingMetric metric)
+    {
+        return
+        [
+            new Stat
+            {
+                Value = Math.Floor(f.HoursPlayed),
+                Unit = "hours"
+            }, new Stat
+            {
+                Value = f.GamesPlayed,
+                Unit = f.GamesPlayed > 1 ? "games" : "game"
+            }
+        ];
+    }
 }

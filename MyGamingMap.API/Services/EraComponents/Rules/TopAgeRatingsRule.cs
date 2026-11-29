@@ -5,6 +5,7 @@ using MyGamingMap.API.Models.DTOs;
 public sealed class TopAgeRatingsRule : IEraComponentRule
 {
     private const double MinScore = 0.3;
+    private const int MinGamesForChart = 5;
 
     public string DataSource => "bar:age-ratings";
 
@@ -32,6 +33,13 @@ public sealed class TopAgeRatingsRule : IEraComponentRule
             return false;
         }
 
+        var maxRating = nonZero.Max(o => o.Value);
+        if (maxRating < MinGamesForChart)
+        {
+            Log(era, $"ineligible ({system}: max rating {maxRating} < {MinGamesForChart})");
+            return false;
+        }
+
         var score = IEraComponentRule.ScoreMetric(nonZero, o => o.Value);
         if (score < MinScore)
         {
@@ -49,20 +57,20 @@ public sealed class TopAgeRatingsRule : IEraComponentRule
 
         return new BarChartComponent
         {
-            Basis = ComponentBasis.AgeRatingsByGamesPlayed,
+            Title = "Age Rating Breakdown",
             Description = Describe(system!, ordered),
             Entries = [.. ordered
-                .Select(o => new BarChartEntry
+                .Select(o => new ChartEntry
                 {
                     Label = o.Label,
                     Value = o.Value,
-                    Unit = "games",
+                    Unit = o.Value != 1 ? "games" : "game",
                 })],
         };
     }
 
     private static (string? System, List<(string Label, int Value)> Ordered) BuildOrdered(
-    EraAnalytics era)
+        EraAnalytics era)
     {
         var analytics = era.IGDBAnalytics?.AgeRatingAnalytics;
         if (analytics is null)

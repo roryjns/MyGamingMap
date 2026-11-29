@@ -144,6 +144,25 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
         // Calculate the analytics for each era based on the games that were played during that era
         var eraAnalytics = CalculateEraAnalytics(map, enrichedGames, distinctGames);
 
+        var gameCounts = eraAnalytics
+            .Select((a, i) => (Index: i, Count: a.MergedGamesStarted.Count))   // or whatever "games in this era" is called
+            .ToList();
+
+        var undersized = gameCounts.Where(x => x.Count < 3).ToList();
+        if (undersized.Count > 0)
+        {
+            // Remove the boundary that isolates each undersized era, merging it into
+            // its neighbour. finalSegs is a list of boundaries; removing a boundary
+            // merges the two adjacent segments.
+            var merged = MergeBoundaries(finalSegs, undersized.Select(x => x.Index).ToList());
+
+            // Re-run with the coarser segmentation.
+            map = BuildMap(normalized, merged);
+            eraAnalytics = CalculateEraAnalytics(map, enrichedGames, distinctGames);
+
+            // If the merge produced a new undersized era (unlikely, but possible if
+            // two small eras were adjacent), repeat, or accept the result.
+        }
         // Determine map components (quiz questions etc) for each era based on the era analytics
         map = await PopulateMapAsync(map, eraAnalytics, _summariser, _logger, ct);
         return map;
@@ -580,6 +599,27 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
         return new Map { Eras = eras };
     }
 
+    // finalSegs is boundaries: [0, b1, b2, ..., nMonths] (K+1 values for K eras).
+    // Merging era i (0-based) means removing the boundary at index i+1 (the start
+    // of era i+1), which folds era i+1 into era i. For the last era, remove the
+    // boundary at index i (the start of era i), folding era i into era i-1.
+    private static List<int> MergeBoundaries(
+        IReadOnlyList<int> boundaries,
+        IReadOnlyList<int> eraIndicesToMerge)
+    {
+        // Collect the boundary indices to remove, dedupe, and remove them.
+        // For era i, remove boundaries[i+1] unless i is the last era, in which
+        // case remove boundaries[i].
+        var remove = new HashSet<int>();
+        foreach (var i in eraIndicesToMerge)
+        {
+            var boundaryIdx = i < boundaries.Count - 2 ? i + 1 : i;
+            remove.Add(boundaryIdx);
+        }
+
+        return boundaries.Where((_, idx) => !remove.Contains(idx)).ToList();
+    }
+
     private static List<EraAnalytics> CalculateEraAnalytics(Map map, List<EnrichedPlayerGame> enrichedGames, List<EnrichedPlayerGame> distinctGames)
     {
         var eraAnalytics = new List<EraAnalytics>();
@@ -655,11 +695,17 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
                 ? ea.TotalHoursPlayed / era.MonthCount
                 : 0;
 
+            ea.PS3GamesPlayed = overlappedGames.Count(
+                g => g.PlayerGame.Platform?.Contains("PS3", StringComparison.OrdinalIgnoreCase) ?? false);
+
+            ea.PSVitaGamesPlayed = overlappedGames.Count(
+                g => g.PlayerGame.Platform?.Contains("PSVITA", StringComparison.OrdinalIgnoreCase) ?? false);
+
             ea.PS4GamesPlayed = overlappedGames.Count(
-                g => g.PlayerGame.Platform?.Equals("PS4", StringComparison.OrdinalIgnoreCase) ?? false);
+                g => g.PlayerGame.Platform?.Contains("PS4", StringComparison.OrdinalIgnoreCase) ?? false);
 
             ea.PS5GamesPlayed = overlappedGames.Count(
-                g => g.PlayerGame.Platform?.Equals("PS5", StringComparison.OrdinalIgnoreCase) ?? false);
+                g => g.PlayerGame.Platform?.Contains("PS5", StringComparison.OrdinalIgnoreCase) ?? false);
 
             ea.IGDBAnalytics.Summary.GenreCount = overlappedGames
                     .SelectMany(g => g.IGDBGame?.Genres ?? [])
@@ -780,7 +826,7 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
     IEraSummaryService summariser,
     ILogger logger,
     CancellationToken ct,
-    bool useLlm = true)
+    bool useLlm = false)
     {
         var pairs = map.Eras
             .Zip(eraAnalytics, (era, analytics) => (era, analytics))
@@ -804,7 +850,13 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
                 era.Components.Add(component);
         }
 
-        if (!useLlm) return map;
+        SpaceOutComponents(map.Eras);
+
+        if (!useLlm)
+        {
+            AppendSummaries(map.Eras);
+            return map;
+        }
 
         // Build facts for every era
         foreach (var (era, analytics) in pairs)
@@ -825,17 +877,92 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
             results = Enumerable.Repeat<(string, string)?>(null, factsList.Count).ToList();
         }
 
+        // Write the LLM results onto each era. A null result (invalid or failed
+        // summarisation) leaves the era's default Label/Summary in place.
         for (var i = 0; i < pairs.Count; i++)
         {
             var (era, _) = pairs[i];
-
             if (results[i] is { } r)
             {
-                era.EraSummary.Label = r.Label;
-                era.EraSummary.Summary = r.Summary;
+                era.Label = r.Label;
+                era.Summary = r.Summary;
             }
         }
 
+        AppendSummaries(map.Eras);
+
         return map;
+    }
+
+    private static void SpaceOutComponents(List<Era> eras)
+    {
+        Type? previousEraLastType = null;
+
+        foreach (var era in eras)
+        {
+            if (era.Components.Count == 0) continue;
+
+            // 1. Group by type and order by count (descending).
+            // This ensures the most common component type is spread out first.
+            var groups = era.Components
+                .GroupBy(c => c.GetType())
+                .OrderByDescending(g => g.Count())
+                .Select(g => new Queue<EraComponent>(g))
+                .ToList();
+
+            var placed = new List<EraComponent>();
+
+            // 2. Deal out the components round-robin style
+            while (groups.Any(g => g.Count > 0))
+            {
+                for (int i = 0; i < groups.Count; i++)
+                {
+                    if (groups[i].Count == 0) continue;
+
+                    var next = groups[i].Peek();
+
+                    // 3. Boundary Check:
+                    // If the next component is the SAME type as the one we just placed, 
+                    // we skip it and try to find a different type in the remaining groups.
+                    if (placed.Count > 0 && next.GetType() == placed[^1].GetType() ||
+                        placed.Count == 0 && next.GetType() == previousEraLastType)
+                    {
+                        // Look for a different group to swap with
+                        var swapIndex = groups.FindIndex(g =>
+                            g.Count > 0 && g.Peek().GetType() != next.GetType());
+
+                        // If we find a different type, swap the groups for this turn
+                        if (swapIndex != -1 && swapIndex != i)
+                        {
+                            (groups[swapIndex], groups[i]) = (groups[i], groups[swapIndex]);
+                            next = groups[i].Peek();
+                        }
+                        else
+                        {
+                            // If no other group is available (e.g., all remaining are the same type),
+                            // we have no choice but to place it.
+                        }
+                    }
+
+                    placed.Add(groups[i].Dequeue());
+                }
+            }
+
+            era.Components = placed;
+
+            // Record the last type of this era for the next era's boundary check
+            previousEraLastType = era.Components[^1].GetType();
+        }
+    }
+
+    private static void AppendSummaries(List<Era> eras)
+    {
+        foreach (var era in eras)
+            era.Components.Add(new SummaryComponent
+            {
+                Title = era.Label,
+                Description = $"{era.Start:MMM yyyy} - {era.End.AddMonths(-1):MMM yyyy}",
+                Summary = era.Summary,
+            });
     }
 }

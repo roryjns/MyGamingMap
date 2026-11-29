@@ -4,9 +4,9 @@ using MyGamingMap.API.Models.DTOs;
 
 public sealed class TimelineRule : IEraComponentRule
 {
-    private const double MinGamesPerMonth = 1.0;
-    private const int MaxGamesInAnyMonth = 10;
-    private const int MinMonths = 5;
+    private const double MinGamesPerMonth = 1.5;
+    private const int MaxGamesInAnyMonth = 12;
+    private const int MinMonths = 4;
     private const int MaxMonths = 14;
     private const double MaxTopMonthShare = 0.5;   // no month > 50% of starts
     private const double MinActiveMonthShare = 0.5; // at least half the months have games
@@ -106,13 +106,17 @@ public sealed class TimelineRule : IEraComponentRule
 
         return new TimelineComponent
         {
-            Basis = ComponentBasis.GamesStarted,
+            Title = "Your Monthly Timeline",
             Description = Describe(months),
             Entries = [.. months
                 .Select(m => new TimelineEntry
                 {
                     Month = m.Month.ToString("yyyy-MM"),
-                    GamesStarted = m.Games,
+                    GamesStarted = [.. m.Games.Select(g => new TimelineGame
+                    {
+                        Name = g.PlayerGame.Name,
+                        ImageUrl = g.IGDBGame?.CoverId,
+                    })],
                 })],
         };
     }
@@ -142,6 +146,7 @@ public sealed class TimelineRule : IEraComponentRule
 
     private static string Describe(List<(DateTime Month, List<EnrichedPlayerGame> Games)> months)
     {
+        if (months.Count == 0) return "Your games started over time.";
         var (Month, Games) = months.OrderByDescending(m => m.Games.Count).First();
         return $"You started the most games in {Month:MMM yyyy} ({Games.Count}).";
     }

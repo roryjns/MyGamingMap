@@ -7,6 +7,7 @@ public static class PSNAnalyticsService
     internal const int NewGameDroughtThresholdDays = 90;
     internal const int MinimumDaysSincePlayedForAbandoned = 60;
     internal const double MinimumHoursPlayedForAbandoned = 3;
+    internal const double MaximumHoursPlayedForAbandoned = 15;
     internal const int MaximumTrophyProgressForAbandoned = 20;
 
     public static PSNAnalytics CalculatePSNAnalytics(List<EnrichedPlayerGame> games)
@@ -411,6 +412,7 @@ public static class PSNAnalyticsService
             g.PlayerGame.LastPlayed.Value < cutoffDate &&
             g.PlayerGame.PlayHours.HasValue &&
             g.PlayerGame.PlayHours.Value >= MinimumHoursPlayedForAbandoned &&
+            g.PlayerGame.PlayHours.Value <= MaximumHoursPlayedForAbandoned &&
             g.PlayerGame.TrophyData is { Count: > 0 } &&
             g.PlayerGame.TrophyData.Any(t => t.Progress > 0))
             .Select(g =>
@@ -422,8 +424,7 @@ public static class PSNAnalyticsService
                 return new AbandonedGame
                 {
                     Game = g,
-                    DaysSinceLastPlayed =
-                        (DateTime.UtcNow - g.PlayerGame.LastPlayed!.Value).Days,
+                    DaysSinceLastPlayed = (DateTime.UtcNow - g.PlayerGame.LastPlayed!.Value).Days,
                     TrophyProgress = trophyProgress
                 };
             })

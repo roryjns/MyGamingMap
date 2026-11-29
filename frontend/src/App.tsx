@@ -2,7 +2,7 @@ import { useCallback, useState, useEffect } from "react"
 import { Text, Link, IconButton, Box, Flex, Heading, Tabs, Menu, Portal } from "@chakra-ui/react"
 import { LuMenu } from "react-icons/lu"
 import { ColorModeButton, useColorMode } from './components/ui/color-mode'
-import { BrowserRouter, Route, Routes, Link as RouterLink, useLocation, useNavigate} from "react-router-dom"
+import { BrowserRouter, Route, Routes, Link as RouterLink, useLocation, useNavigate } from "react-router-dom"
 
 import Home from "./pages/Home"
 import FAQs from "./pages/FAQs"
@@ -76,7 +76,7 @@ function AppContent() {
 
       const data = await response.json()
       setAnalytics(data)
-      setActiveTab("network")
+      setActiveTab("map")
     } catch (error) {
       setSearchError('Unable to connect to the server')
       setUsername("")
@@ -134,11 +134,12 @@ function AppContent() {
             }}
           >
             <Tabs.List>
-              <Tabs.Trigger _selected={{ _dark: { bg: "brand.dark_blue", }, }} fontSize="md" value="map">Map</Tabs.Trigger>
-              <Tabs.Trigger _selected={{ _dark: { bg: "brand.dark_blue", }, }} fontSize="md" value="network">Network</Tabs.Trigger>
-              <Tabs.Trigger _selected={{ _dark: { bg: "brand.dark_blue", }, }} fontSize="md" value="tier-list">Tier List</Tabs.Trigger>
-              <Tabs.Trigger _selected={{ _dark: { bg: "brand.dark_blue", }, }} fontSize="md" value="overview">Overview</Tabs.Trigger>
-              <Tabs.Indicator />
+              <Tabs.Indicator
+                _dark={{ bg: "brand.dark_blue" }} // Dark mode background
+              />
+              <Tabs.Trigger fontSize="md" value="map">Map</Tabs.Trigger>
+              <Tabs.Trigger fontSize="md" value="hall-of-fame">Hall of Fame</Tabs.Trigger>
+              <Tabs.Trigger fontSize="md" value="tier-list">Tier List</Tabs.Trigger>
             </Tabs.List>
           </Tabs.Root>
         )}
@@ -165,9 +166,8 @@ function AppContent() {
                 <Menu.Positioner>
                   <Menu.Content>
                     <Menu.Item value="map" onClick={() => handleTabChange("map")} _highlighted={{ _dark: { bg: "brand.dark_blue" } }}>Map</Menu.Item>
-                    <Menu.Item value="network" onClick={() => handleTabChange("network")} _highlighted={{ _dark: { bg: "brand.dark_blue" } }}>Network</Menu.Item>
+                    <Menu.Item value="hall-of-fame" onClick={() => handleTabChange("hall-of-fame")} _highlighted={{ _dark: { bg: "brand.dark_blue" } }}>Hall of Fame</Menu.Item>
                     <Menu.Item value="tier-list" onClick={() => handleTabChange("tier-list")} _highlighted={{ _dark: { bg: "brand.dark_blue" } }}>Tier List</Menu.Item>
-                    <Menu.Item value="overview" onClick={() => handleTabChange("overview")} _highlighted={{ _dark: { bg: "brand.dark_blue" } }}>Overview</Menu.Item>
                     <Menu.Separator />
                     <Menu.Item value="color-mode" _highlighted={{ _dark: { bg: "brand.dark_blue" } }} onClick={toggleColorMode}>Toggle Colour Mode</Menu.Item>
                   </Menu.Content>

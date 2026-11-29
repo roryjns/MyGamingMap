@@ -179,7 +179,9 @@ async function getUserPlayData(accessToken: string, accountId: string) {
         name: normaliseName(game.concept.name),
         platform: titleIdToPlatform(game.titleId),
         conceptId: game.concept.id,
-        imageUrl: game.imageUrl,
+        gameHubCoverUrl: game.concept?.media?.images?.find(
+          (image: any) => image.type === "GAMEHUB_COVER_ART"
+        )?.url ?? null, imageUrl: game.imageUrl ?? null,
         playHours,
         playCount,
         firstPlayed: game.firstPlayedDateTime,

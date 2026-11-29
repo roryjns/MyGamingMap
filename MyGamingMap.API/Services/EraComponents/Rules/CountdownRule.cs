@@ -8,36 +8,30 @@ public enum RankingMetric
     GamesPlayed,
 }
 
-/// Non-generic marker base. Useful for registration and any shared
-/// non-entity-specific behaviour.
 public abstract class CountdownRule : IEraComponentRule
 {
     protected abstract string EntityKey { get; }
+    protected abstract string Title { get; } // Added Title
 
-    // DataSource no longer depends on a per-instance Metric — the
-    // generic base picks the metric dynamically per era.
     public string DataSource => $"countdown:{EntityKey}";
     public abstract double Strength(EraAnalytics era);
-
     public abstract bool IsEligible(EraAnalytics era);
     public abstract EraComponent Build(EraAnalytics era);
 }
 
-/// Generic base that owns the pipeline. Subclasses declare
-/// entity-specific data only.
 public abstract class CountdownRule<T> : CountdownRule
     where T : CategoryAnalytic
 {
     protected abstract IReadOnlyList<T> Entities(EraAnalytics era);
     protected abstract EnrichedPlayerGame? RepresentativeGame(EraAnalytics era, T entity);
-    protected abstract ComponentBasis GetBasis(RankingMetric metric);
     protected abstract string DescriptionFor(RankingMetric metric);
 
     private const int MinEntries = 5;
     private const int MaxEntries = 10;
     private const double MinScore = 0.15;
+
     private static int CountdownSize(int available) =>
-    available >= MaxEntries ? MaxEntries : MinEntries;
+        available >= MaxEntries ? MaxEntries : MinEntries;
 
     public sealed override bool IsEligible(EraAnalytics era)
     {
@@ -76,37 +70,55 @@ public abstract class CountdownRule<T> : CountdownRule
         var metric = hours >= games ? RankingMetric.Hours : RankingMetric.GamesPlayed;
         var unit = metric == RankingMetric.Hours ? "hours" : "games played";
 
-        // No log here — IsEligible already logged the decision.
-
         var key = metric == RankingMetric.Hours
             ? (Func<T, double>)(e => e.HoursPlayed)
             : e => e.GamesPlayed;
 
         var total = all.Sum(key);
-
         var size = CountdownSize(all.Count);
 
-        var entries = all
-            .OrderByDescending(key)
-            .Take(size)
-            .Select((e, idx) =>
+        var sorted = all
+        .OrderByDescending(key)
+        .Take(size)
+        .ToList();
+
+            var entries = new List<CountdownEntry>(sorted.Count);
+
+            for (int i = 0; i < sorted.Count; i++)
             {
+                var e = sorted[i];
                 var value = key(e);
-                return new CountdownEntry
+
+                // Competition ranking: tied values share the best rank, next rank skips.
+                // i == 0 → rank 1. Otherwise, if value equals the previous value, same rank;
+                // else rank = i + 1 (the 1-based position, which already accounts for ties
+                // because i counts tied siblings).
+                int rank;
+                if (i == 0)
+                    rank = 1;
+                else if (value == key(sorted[i - 1]))
+                    rank = entries[i - 1].Rank;
+                else
+                    rank = i + 1;
+
+                var repGame = RepresentativeGame(era, e);
+
+                entries.Add(new CountdownEntry
                 {
-                    Rank = idx + 1,
+                    Rank = rank,
                     Label = e.Name,
-                    Game = RepresentativeGame(era, e),
-                    Value = value,
-                    Unit = unit,
+                    ImageUrl = repGame?.IGDBGame?.CoverId,
+                    Stats = [new Stat { Value = value, Unit = unit }],
                     Share = total > 0 ? value / total : null,
-                };
-            })
-            .ToList();
+                });
+            }
+
+        // Reverse the list so the highest rank is first and Rank 1 is last
+        entries.Reverse();
 
         return new CountdownComponent
         {
-            Basis = GetBasis(metric),
+            Title = Title,
             Description = DescriptionFor(metric),
             Entries = entries,
         };

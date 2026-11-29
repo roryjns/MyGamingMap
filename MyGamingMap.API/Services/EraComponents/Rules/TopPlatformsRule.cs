@@ -38,14 +38,14 @@ public sealed class TopPlatformsRule : IEraComponentRule
 
         return new DonutChartComponent
         {
-            Basis = ComponentBasis.PlatformsByGamesPlayed,
+            Title = "The Platform Split",
             Description = Describe(shares),
             Entries = [.. shares
-                .Select(s => new DonutChartEntry
+                .Select(s => new ChartEntry
                 {
                     Label = s.Label,
                     Value = s.Value,
-                    Unit = "games",
+                    Unit = s.Value != 1 ? "games": "game",
                 })],
         };
     }
@@ -53,6 +53,9 @@ public sealed class TopPlatformsRule : IEraComponentRule
     private static List<(string Label, int Value)> Shares(EraAnalytics era)
     {
         var list = new List<(string, int)>(2);
+
+        if (era.PS3GamesPlayed > 0)
+            list.Add(("PS3", era.PS3GamesPlayed));
 
         if (era.PS4GamesPlayed > 0)
             list.Add(("PS4", era.PS4GamesPlayed));

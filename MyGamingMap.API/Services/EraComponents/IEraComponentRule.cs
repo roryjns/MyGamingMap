@@ -18,20 +18,23 @@ public interface IEraComponentRule
         string? publisher = null,
         string? franchise = null)
     {
+        // Category names can be merged ("DC Comics / Batman") when multiple
+        // entities share the same game set. Match on any of the segments.
+        static bool MatchesAny(IReadOnlyList<string> values, string name) =>
+            name.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Any(segment => values.Contains(segment, StringComparer.OrdinalIgnoreCase));
+
         return ea.MergedGamesStarted
             .Where(g =>
             {
                 var igdb = g.IGDBGame;
                 if (igdb is null) return false;
 
-                if (developer is not null &&
-                    igdb.Developers.Contains(developer, StringComparer.OrdinalIgnoreCase))
+                if (developer is not null && MatchesAny(igdb.Developers, developer))
                     return true;
-                if (publisher is not null &&
-                    igdb.Publishers.Contains(publisher, StringComparer.OrdinalIgnoreCase))
+                if (publisher is not null && MatchesAny(igdb.Publishers, publisher))
                     return true;
-                if (franchise is not null &&
-                    igdb.Franchises.Contains(franchise, StringComparer.OrdinalIgnoreCase))
+                if (franchise is not null && MatchesAny(igdb.Franchises, franchise))
                     return true;
                 return false;
             })

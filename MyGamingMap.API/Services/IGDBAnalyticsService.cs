@@ -272,6 +272,7 @@ public static class IGDBAnalyticsService
     public static List<CompanyAnalytic> CalculateDeveloperAnalytics(IEnumerable<EnrichedPlayerGame> games, int developerCount)
     {
         games = WithIGDB(games);
+        var gameList = games.ToList();
 
         var topDevelopersCount = developerCount switch
         {
@@ -283,9 +284,14 @@ public static class IGDBAnalyticsService
             _ => 10
         };
 
+        var nameMap = BuildNameMap(gameList, g => g.IGDBGame!.Developers);
+
         return [.. CalculateCategoryAnalytics(
-            games,
-            game => game.IGDBGame!.Developers,
+            gameList,
+            game => game.IGDBGame!.Developers
+            .Where(d => nameMap.ContainsKey(d))
+            .Select(d => nameMap[d])
+            .Distinct(),
             (name, categoryGames) => new CompanyAnalytic
             {
                 Name = name,
@@ -306,6 +312,7 @@ public static class IGDBAnalyticsService
     public static List<CompanyAnalytic> CalculatePublisherAnalytics(IEnumerable<EnrichedPlayerGame> games, int publisherCount)
     {
         games = WithIGDB(games);
+        var gameList = games.ToList();
 
         var topPublishersCount = publisherCount switch
         {
@@ -317,14 +324,15 @@ public static class IGDBAnalyticsService
             _ => 10
         };
 
+        var nameMap = BuildNameMap(gameList, g => g.IGDBGame!.Publishers);
+
         return [.. CalculateCategoryAnalytics(
-            games,
-            game => game.IGDBGame!.Publishers,
-            (name, categoryGames) => new CompanyAnalytic
-            {
-                Name = name
-            }
-        )
+        gameList,
+        game => game.IGDBGame!.Publishers
+            .Where(p => nameMap.ContainsKey(p))
+            .Select(p => nameMap[p])
+            .Distinct(),
+        (name, categoryGames) => new CompanyAnalytic { Name = name })
         .OrderByDescending(x => x.CategoryRelevance)
         .Take(topPublishersCount)];
     }
@@ -442,7 +450,7 @@ public static class IGDBAnalyticsService
 
             PlayedSoonAfterRelease = [..gaps
             .OrderBy(x => x.GapDays)
-            .Where (x => x.GapDays <= 30) // Only include games started within first month of release
+            .Where (x => x.GapDays <= 21) // Only include games started within first 3 weeks
             .Select(x => new ReleaseGapGame
              {
                  Game = x.Game,
@@ -472,6 +480,13 @@ public static class IGDBAnalyticsService
             .Where(g => g.IGDBGame?.ReviewRating.HasValue == true)
             .ToList();
 
+        var distinctIGDBGamesWithRatings = gamesWithRatings
+            .GroupBy(g => g.IGDBGame!.IGDB_Id)
+            .Select(group => group
+                .OrderByDescending(g => g.PlayerGame.PlayHours.GetValueOrDefault())
+                .First())
+            .ToList();
+
         if (gamesWithRatings.Count == 0) return new ReviewRatingAnalytics();
 
         var tiers = new[]
@@ -486,55 +501,56 @@ public static class IGDBAnalyticsService
         };
 
         var ratingTiers = tiers
-            .SelectMany(tier =>
-            {
-                // All games belonging to this rating tier.
-                var allTierGames = distinctGamesWithRatings
-                    .Where(g =>
-                        g.IGDBGame!.ReviewRating!.Value >= tier.Min &&
-                        g.IGDBGame.ReviewRating.Value < tier.Max)
-                    .ToList();
+        .SelectMany(tier =>
+        {
+            // Games in this rating band, projected to the slim entry.
+            // Sort by review count first (popularity) before taking, then by rating for display order.
+            const int MaxGamesPerTier = 105; // 5 rows of 21 at 1080p, no zoom
 
-                if (maxGamesPerTier != null) allTierGames = [.. allTierGames.Take(maxGamesPerTier.Value)];
-
-                // Calculate analytics against the entire rated game set,
-                // but only assign games belonging to this tier to the category.
-                var analytics = CalculateCategoryAnalytics(
-                    distinctGamesWithRatings,
-                    game =>
-                    {
-                        var rating = game.IGDBGame!.ReviewRating!.Value;
-
-                        return rating >= tier.Min && rating < tier.Max
-                            ? [tier.Name]
-                            : [];
-                    },
-                    (name, categoryGames) => new ReviewRatingTier
-                    {
-                        Name = name
-                    }
-                ).ToList();
-
-                const int MaxGamesPerTier = 92; // 4 rows of 23 on a standard 1080p monitor with no zoom
-
-                // Only merge the games that are actually stored.
-                foreach (var tierAnalytics in analytics)
+            var tierGames = distinctIGDBGamesWithRatings
+                .Where(g =>
+                    g.IGDBGame!.ReviewRating!.Value >= tier.Min &&
+                    g.IGDBGame.ReviewRating.Value < tier.Max)
+                .OrderByDescending(g => g.IGDBGame!.ReviewCount.GetValueOrDefault())
+                .Take(maxGamesPerTier ?? MaxGamesPerTier)
+                .OrderByDescending(g => g.IGDBGame!.ReviewRating!.Value)
+                .Select(g => new TierListEntry
                 {
-                    tierAnalytics.Games = [.. allTierGames
-                        .OrderByDescending(g => g.IGDBGame!.ReviewCount.GetValueOrDefault()) // Prioritises roughly by popularity 
-                        .Take(MaxGamesPerTier)
-                        .OrderByDescending(g => g.IGDBGame!.ReviewRating!.Value)];
-                }
+                    Label = g.IGDBGame!.Name,
+                    CoverId = g.IGDBGame.CoverId,
+                    ReviewRating = g.IGDBGame.ReviewRating!.Value,
+                })
+                .ToList();
 
-                return analytics;
-            })
-            .ToList();
+            var analytics = CalculateCategoryAnalytics(
+                distinctGamesWithRatings,
+                game =>
+                {
+                    var rating = game.IGDBGame!.ReviewRating!.Value;
+                    return rating >= tier.Min && rating < tier.Max
+                        ? [tier.Name]
+                        : [];
+                },
+                (name, categoryGames) => new ReviewRatingTier { Name = name }
+            ).ToList();
+
+            // Attach the slim list to each analytics entry for this tier.
+            // There's exactly one analytics entry per tier (the category predicate returns
+            // [tier.Name] or []), so this is effectively a single assignment.
+            foreach (var tierAnalytics in analytics)
+            {
+                tierAnalytics.Games = tierGames;
+            }
+
+            return analytics;
+        })
+    .ToList();
 
         var gamesWithPlaytime = gamesWithRatings
             .Where(g => g.PlayerGame.PlayHours.HasValue)
             .ToList();
 
-        var ratings = gamesWithRatings
+        var ratings = distinctIGDBGamesWithRatings
             .Select(g => g.IGDBGame!.ReviewRating!.Value)
             .OrderBy(x => x)
             .ToList();
@@ -966,6 +982,49 @@ public static class IGDBAnalyticsService
 
         return DateOnly.FromDayNumber(
             (int)Math.Round(weightedDayNumber / totalPlaytime));
+    }
+
+    /// Groups entities by the set of games they're associated with, merges the names
+    /// of entities that share the same game set, and returns a map from original
+    /// name → merged name. Entities with a unique game set map to themselves.
+    private static Dictionary<string, string> BuildNameMap(
+        IEnumerable<EnrichedPlayerGame> games,
+        Func<EnrichedPlayerGame, IEnumerable<string>> entitySelector)
+    {
+        var gameList = games.ToList();
+
+        var entityGameSets = gameList
+            .SelectMany(game => entitySelector(game)
+                .Where(e => !string.IsNullOrWhiteSpace(e))
+                .Select(entity => new { Entity = entity, Game = game }))
+            .GroupBy(x => x.Entity, StringComparer.OrdinalIgnoreCase)
+            .Select(group => new
+            {
+                Name = group.First().Entity,
+                Games = group
+                    .Select(x => x.Game)
+                    .DistinctBy(GetConceptGroupKey)
+                    .ToList()
+            })
+            .ToList();
+
+        // Entities with the same game set are merged.
+        var entityGroups = entityGameSets
+            .GroupBy(x => string.Join("|", x.Games.Select(GetConceptGroupKey).OrderBy(id => id)))
+            .ToList();
+
+        return entityGroups
+            .SelectMany(group =>
+            {
+                var mergedName = string.Join(
+                    " / ",
+                    group.Select(x => x.Name).OrderBy(x => x));
+                return group.Select(x => new { OriginalName = x.Name, MergedName = mergedName });
+            })
+            .ToDictionary(
+                x => x.OriginalName,
+                x => x.MergedName,
+                StringComparer.OrdinalIgnoreCase);
     }
 
     private static double? NormaliseReviewRating(double? rating, int? reviewCount)

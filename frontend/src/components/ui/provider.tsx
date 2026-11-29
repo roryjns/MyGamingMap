@@ -17,8 +17,10 @@ const config = defineConfig({
     tokens: {
       colors: {
         brand: {
+          purple: { value: "#9a1dd4"},
           blue: { value: "#2e6db4" },
           green: { value: "#2adc95" },
+          orange: { value: "#ed9810"},
           yellow: { value: "#f5d849" },
           red: { value: "#f75f66" },
           dark_blue: { value: "#132b47" },
@@ -31,7 +33,7 @@ const config = defineConfig({
         bg: {
           DEFAULT: {
             value: {
-              _light: "#fffffff2",
+              _light: "#e2e8f0f2",
               _dark: "#000b20f2 ",
             },
           },
@@ -56,7 +58,12 @@ const config = defineConfig({
             _dark: {
               bg: "brand.dark_blue",
             },
-          }
+          },
+          _selected: {
+            _dark: {
+              bg: "brand.dark_blue",
+            }
+          },
         },
       },
     }

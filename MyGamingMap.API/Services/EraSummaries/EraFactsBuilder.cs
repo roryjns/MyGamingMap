@@ -316,16 +316,25 @@ public static class EraFactsBuilder
         // ── Shape ─────────────────────────────────────────────────────
         sb.AppendLine("### Span");
         sb.AppendLine($"- {f.Start:MMMM yyyy} to {f.End:MMMM yyyy} ({f.MonthCount} months)");
-        sb.AppendLine($"- {f.Platinums} platinums earned");
         sb.AppendLine($"- Platform: {f.EstimatedPlatformMix}");
         sb.AppendLine();
 
         if (f.DominantGames.Count > 0)
         {
             var game = f.DominantGames[0];
-            var share = f.DominantGameShare is { } s ? $"{s:P0}" : "over 40%";
+
+            // Qualitative band rather than a percentage. Bands are wider than
+            // the number so the model can describe magnitude without citing it.
+            var band = f.DominantGameShare switch
+            {
+                >= 0.70 => "took most of your playtime",
+                >= 0.55 => "took more than half your playtime",
+                >= 0.45 => "took a large share of your playtime",
+                _ => "took a meaningful share of your playtime",
+            };
+
             sb.AppendLine("### Dominant game");
-            sb.AppendLine($"- {game} ({share} of playtime)");
+            sb.AppendLine($"- {game}: {band}");
 
             if (f.DominantGameMonthCoverage is { } cov)
             {
@@ -363,6 +372,7 @@ public static class EraFactsBuilder
         if (f.PlatinumGames.Count > 0 || f.HundredPercentGames.Count > 0)
         {
             sb.AppendLine("### Completion");
+            sb.AppendLine($"- {f.Platinums} platinums earned");
             if (f.PlatinumGames.Count > 0)
                 sb.AppendLine($"- Platinumed: {string.Join(", ", f.PlatinumGames)}");
             if (f.HundredPercentGames.Count > 0)

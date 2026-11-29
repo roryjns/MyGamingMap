@@ -12,13 +12,14 @@ public sealed class TopThemesRule : ChartRule
             .Select(g => (g.Name, g.GamesPlayed))
             .ToList();
 
-    protected override ComponentBasis Basis => ComponentBasis.GenresByGamesPlayed;
-
     protected override string Unit => "games";
+
+    protected override string Title => "Theme Breakdown";
 
     protected override string DescriptionFor(IReadOnlyList<(string Label, int Value)> slices)
     {
-        var (Label, Value) = slices[0]; // already ordered descending
-        return $"Your most played theme was {Label} ({Value} games).";
+        // Because ChartMerge has already ordered the slices descending, the first slice is the top theme.
+        var topTheme = slices[0].Label;
+        return $"{topTheme} was the defining theme of this era.";
     }
 }
