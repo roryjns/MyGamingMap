@@ -29,7 +29,7 @@ public sealed class TopFranchisesRule : CardinalityRule<FranchiseAnalytic>
             new Stat
             {
                 Value = Math.Floor(f.HoursPlayed),
-                Unit = "hours"
+                Unit = Math.Floor(f.HoursPlayed) > 1 ? "hours" : "hour"
             }, new Stat
             {
                 Value = f.GamesPlayed,

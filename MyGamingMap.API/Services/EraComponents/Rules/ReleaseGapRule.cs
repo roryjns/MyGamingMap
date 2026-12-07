@@ -112,9 +112,11 @@ public abstract class ReleaseGapRule : IEraComponentRule
             ? "Which game did you play long after release?"
             : "Which game did you play right as it released?";
 
+        var releaseGap = FormatReleaseGap((int)only.DaysAfterRelease);
+
         var explanation = LargerIsBetter
-            ? $"You started playing {only.Game.PlayerGame.Name} a whole {only.DaysAfterRelease} days after release."
-            : $"You started playing {only.Game.PlayerGame.Name} only {only.DaysAfterRelease} days after release.";
+            ? $"You started playing {only.Game.PlayerGame.Name} a whole {releaseGap} after release."
+            : $"You started playing {only.Game.PlayerGame.Name} only {releaseGap} after release.";
 
         return Quiz.Build(
             question,
@@ -122,6 +124,46 @@ public abstract class ReleaseGapRule : IEraComponentRule
             explanation,
             distractors,
             seed: HashCode.Combine(EntityKey, era.Start));
+    }
+
+    private string FormatDaysAfterRelease(double days)
+    {
+        if (LargerIsBetter)
+        {
+            int years = (int)days / 365;
+            int months = (int)days % 365 / 30;
+
+            return $"{years} {(years == 1 ? "yr" : "yrs")}" +
+                   (months > 0 ? $" {months} mo." : "");
+        }
+
+        return $"{Math.Floor(days):N0}";
+    }
+
+    private static string FormatReleaseGap(int days)
+    {
+        if (days >= 365)
+        {
+            int years = days / 365;
+            int months = days % 365 / 30;
+
+            return $"{years} {(years == 1 ? "year" : "years")}" +
+                   (months > 0 ? $" {months} {(months == 1 ? "month" : "months")}" : "");
+        }
+
+        if (days >= 30)
+        {
+            int months = days / 30;
+            int remainingDays = days % 30;
+
+            return $"{months} {(months == 1 ? "month" : "months")}" +
+                   (remainingDays > 0 ? $" {remainingDays} {(remainingDays == 1 ? "day" : "days")}" : "");
+        }
+
+        int remainingMinutes = days * 24 * 60;
+
+        return $"{days} {(days == 1 ? "day" : "days")}" +
+               (remainingMinutes > 0 ? $" {remainingMinutes:N0} minutes" : "");
     }
 
     private bool ShouldUseGrid(EraAnalytics era, IReadOnlyList<ReleaseGapGame> all)
@@ -224,7 +266,7 @@ public abstract class ReleaseGapRule : IEraComponentRule
                 Stat = new Stat
                 {
                     Value = Math.Floor(g.DaysAfterRelease),
-                    Unit = DaysAfterReleaseUnit(g.DaysAfterRelease),
+    Unit = FormatDaysAfterRelease(g.DaysAfterRelease),
                 },
             })],
         };
@@ -246,12 +288,13 @@ public abstract class ReleaseGapRule : IEraComponentRule
         return ordered.OrderBy(_ => rng.Next());
     }
 
-    private static List<Stat> CreateStats(double days) =>
+    private List<Stat> CreateStats(double days) =>
         [
             new Stat
             {
                 Value = Math.Floor(days),
                 Unit = DaysAfterReleaseUnit(days),
+                Label = LargerIsBetter ? $"{FormatDaysAfterRelease(days)} after release" : null,
             }
         ];
 

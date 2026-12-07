@@ -178,7 +178,7 @@ public static class EraFactsBuilder
     /// the threshold are tight: 2 × 60% &gt; 100%, so at most 1 developer
     /// can qualify; 3 × 40% &gt; 100%, so at most 2 franchises can qualify.
     private static List<string> TopCategoryByShare(
-        IEnumerable<CategoryAnalytic>? analytics,
+        IEnumerable<MapCategoryAnalytic>? analytics,
         double totalHours,
         double minShare
     )
@@ -286,7 +286,6 @@ public static class EraFactsBuilder
         }
 
         sb.AppendLine("Return one entry per era, keyed by the Start month above.");
-        Console.WriteLine(sb);
         return sb.ToString();
     }
 

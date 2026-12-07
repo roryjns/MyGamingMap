@@ -1,5 +1,4 @@
 using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 using MyGamingMap.API.Services.EraSummaries;
 
 namespace MyGamingMap.API.Models.DTOs;
@@ -7,14 +6,14 @@ namespace MyGamingMap.API.Models.DTOs;
 public class Map
 {
     public List<Era> Eras { get; set; } = [];
-    public Overview? Overview { get; set; }
 }
 
 public class Era
 {
     public required DateTime Start { get; init; }
     public required DateTime End { get; init; }
-    public int MonthCount { get; set; }  // Used to scale size of era node
+    public int MonthCount { get; set; }
+    public double GamesPerMonth { get; set; } // Used to scale size of era node
     public string Label { get; set; } = "";
     public string Summary { get; set; } = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.";
     [JsonIgnore] public EraFacts? Facts { get; set; }
@@ -24,12 +23,6 @@ public class Era
 public class SummaryComponent : EraComponent
 {
     public required string Summary { get; set; }
-}
-
-public class Overview
-{
-    public PSNAnalytics? PSN { get; set; }
-    public IGDBAnalytics? IGDB { get; set; }
 }
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
@@ -175,5 +168,5 @@ public class EraAnalytics
     public List<EnrichedPlayerGame> CompletedGames { get; set; } = []; // Platinum earned or 100% earned
     public List<AbandonedGame> AbandonedGames { get; set; } = [];
     public List<EnrichedPlayerGame> SingleDayGames { get; set; } = [];
-    public IGDBAnalytics IGDBAnalytics { get; set; } = new();
+    public MapIGDBAnalytics IGDBAnalytics { get; set; } = new();
 }

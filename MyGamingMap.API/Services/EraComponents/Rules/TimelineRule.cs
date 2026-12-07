@@ -138,7 +138,7 @@ public sealed class TimelineRule : IEraComponentRule
         var end = new DateTime(era.End.Year, era.End.Month, 1);
 
         var result = new List<(DateTime, List<EnrichedPlayerGame>)>();
-        for (var m = start; m <= end; m = m.AddMonths(1))
+        for (var m = start; m < end; m = m.AddMonths(1))
             result.Add((m, byMonth.GetValueOrDefault(m) ?? []));
 
         return result;
@@ -146,9 +146,19 @@ public sealed class TimelineRule : IEraComponentRule
 
     private static string Describe(List<(DateTime Month, List<EnrichedPlayerGame> Games)> months)
     {
-        if (months.Count == 0) return "Your games started over time.";
-        var (Month, Games) = months.OrderByDescending(m => m.Games.Count).First();
-        return $"You started the most games in {Month:MMM yyyy} ({Games.Count}).";
+        if (months.Count == 0) return "Your gaming activity over time.";
+
+        var peak = months.Max(m => m.Games.Count);
+
+        if (peak == 0) return "Your gaming activity over time.";
+
+        var peakMonths = months
+            .Where(m => m.Games.Count == peak)
+            .ToList();
+
+        if (peakMonths.Count == 1) return $"{peakMonths[0].Month:MMMM yyyy} was an especially active month. I wonder why?";
+
+        return $"You kept a steady pace, starting {peak} new games every month.";
     }
 
     private void Log(EraAnalytics era, int count, string decision) =>

@@ -81,6 +81,10 @@ vite.config.ts.timestamp-*
 # .NET / ASP.NET Core
 # ==========================================
 
+# Local PSN OAuth token cache
+MyGamingMap.API/App_Data/psn-auth.json
+MyGamingMap.API/App_Data/*.tmp
+
 # Build output
 bin/
 obj/

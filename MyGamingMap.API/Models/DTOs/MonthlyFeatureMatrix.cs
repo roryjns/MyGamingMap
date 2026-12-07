@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using Microsoft.AspNetCore.Hosting; // for IWebHostEnvironment
 
 namespace MyGamingMap.API.Models.DTOs;
 
@@ -225,7 +224,6 @@ public sealed class FeatureMatrixBuilder
     [
         "Platform",
         "Mode",
-        "GameType",
         "Genre",
         "Theme",
         "Developer",
@@ -294,82 +292,6 @@ public sealed class FeatureMatrixBuilder
     }
 }
 
-public sealed class PruningReport
-{
-    public required IReadOnlyList<string> RetainedFeatureNames { get; init; }
-    public required IReadOnlyList<DroppedFeature> DroppedFeatures { get; init; }
-    public required int OriginalFeatureCount { get; init; }
-    public required int RetainedFeatureCount { get; init; }
-
-    public void WriteTo(TextWriter writer)
-    {
-        writer.WriteLine($"Original features: {OriginalFeatureCount}");
-        writer.WriteLine($"Retained features: {RetainedFeatureCount}");
-        writer.WriteLine($"Dropped features:  {DroppedFeatures.Count}");
-        writer.WriteLine();
-
-        WriteRetainedByDimension(writer);
-        //WriteDroppedByDimension(writer);
-    }
-
-    private void WriteRetainedByDimension(TextWriter writer)
-    {
-        writer.WriteLine("Retained features by dimension:");
-
-        var grouped = RetainedFeatureNames
-            .GroupBy(SplitDimension, StringComparer.Ordinal)
-            .OrderBy(g => DimensionSortKey(g.Key))
-            .ThenBy(g => g.Key, StringComparer.Ordinal)
-            .ToList();
-
-        foreach (var group in grouped)
-        {
-            writer.WriteLine($"  {group.Key} ({group.Count()}):");
-
-            var ordered = group.Key == "(scalar/derived)"
-                ? group.ToList()                                  // fixed order from builder
-                : group.OrderBy(SplitLabel, StringComparer.Ordinal).ToList();
-
-            foreach (var name in ordered)
-                writer.WriteLine($"    {name}");
-        }
-
-        writer.WriteLine();
-    }
-
-    private static string SplitDimension(string featureName)
-    {
-        var idx = featureName.IndexOf(':');
-        return idx < 0 ? "(scalar/derived)" : featureName[..idx];
-    }
-
-    private static string SplitLabel(string featureName)
-    {
-        var idx = featureName.IndexOf(':');
-        return idx < 0 ? featureName : featureName[(idx + 1)..];
-    }
-
-    private static int DimensionSortKey(string dimension)
-    {
-        // Same order used by FeatureMatrixBuilder for readability.
-        return dimension switch
-        {
-            "(scalar/derived)" => 0,
-            "Platform" => 1,
-            "Mode" => 2,
-            "Genre" => 3,
-            "Theme" => 4,
-            "Developer" => 5,
-            "Publisher" => 6,
-            "Franchise" => 7,
-            "ESRB" => 8,
-            "PEGI" => 9,
-            "ReleaseYear" => 10,
-            _ => 99
-        };
-    }
-}
-
 public sealed class FeaturePruningOptions
 {
     /// <summary>
@@ -399,43 +321,19 @@ public sealed class FeaturePruningOptions
     /// long-tail distribution without touching meaningful labels.
     /// </summary>
     public double MinDimensionHourFraction { get; init; } = 0.005;
-
-    /// <summary>
-    /// Scalar and derived features are never pruned by dimension caps
-    /// or hour thresholds. They are curated by hand.
-    /// </summary>
-    public bool PreserveScalarsAndDerived { get; init; } = true;
-}
-
-public sealed class DroppedFeature
-{
-    public required string Name { get; init; }
-    public required string Dimension { get; init; }
-    public required double TotalHours { get; init; }
-    public required string Reason { get; init; }
 }
 
 public sealed class FeaturePruner(FeaturePruningOptions? options = null)
 {
     private readonly FeaturePruningOptions _options = options ?? new FeaturePruningOptions();
 
-    public FeatureMatrix Prune(FeatureMatrix input, out PruningReport report)
+    public FeatureMatrix Prune(FeatureMatrix input)
     {
-        var dropped = new List<DroppedFeature>();
         var keptIndices = new List<int>();
-
         var n = input.Values.Length;
+
         if (n == 0)
-        {
-            report = new PruningReport
-            {
-                RetainedFeatureNames = Array.Empty<string>(),
-                DroppedFeatures = Array.Empty<DroppedFeature>(),
-                OriginalFeatureCount = input.FeatureNames.Count,
-                RetainedFeatureCount = 0
-            };
             return input;
-        }
 
         // Group feature indices by dimension.
         var indicesByDimension = new Dictionary<string, List<int>>(StringComparer.Ordinal);
@@ -458,80 +356,43 @@ public sealed class FeaturePruner(FeaturePruningOptions? options = null)
                 list = [];
                 indicesByDimension[dimension] = list;
             }
+
             list.Add(j);
         }
 
-        // Scalars and derived: always kept (subject to variance filter).
+        // Scalar and derived features are retained unless their variance is too low.
         foreach (var j in scalarIndices)
         {
-            var variance = Variance(input.Values, j);
-            if (variance < _options.MinVariance)
-            {
-                dropped.Add(new DroppedFeature
-                {
-                    Name = input.FeatureNames[j],
-                    Dimension = "(scalar)",
-                    TotalHours = Total(input.Values, j),
-                    Reason = variance == 0 ? "constant" : "low variance"
-                });
-                continue;
-            }
-
-            keptIndices.Add(j);
+            if (Variance(input.Values, j) >= _options.MinVariance)
+                keptIndices.Add(j);
         }
 
-        // Each dimension: apply variance filter, then hour threshold, then cap.
+        // Each dimension: apply variance filter, hour threshold, then cap.
         foreach (var (dimension, indices) in indicesByDimension)
         {
-            var totalHoursByIndex = new Dictionary<int, double>();
+            var totalHoursByIndex = new Dictionary<int, double>(indices.Count);
             foreach (var j in indices)
                 totalHoursByIndex[j] = Total(input.Values, j);
 
-            // Step 1: variance filter.
-            var afterVariance = new List<int>();
+            var afterVariance = new List<int>(indices.Count);
             foreach (var j in indices)
             {
-                var variance = Variance(input.Values, j);
-                if (variance < _options.MinVariance)
-                {
-                    dropped.Add(new DroppedFeature
-                    {
-                        Name = input.FeatureNames[j],
-                        Dimension = dimension,
-                        TotalHours = totalHoursByIndex[j],
-                        Reason = variance == 0 ? "constant" : "low variance"
-                    });
-                    continue;
-                }
-
-                afterVariance.Add(j);
+                if (Variance(input.Values, j) >= _options.MinVariance)
+                    afterVariance.Add(j);
             }
 
-            // Step 2: hour threshold within the dimension.
             var dimensionTotal = afterVariance.Sum(j => totalHoursByIndex[j]);
             var minHours = dimensionTotal * _options.MinDimensionHourFraction;
 
-            var afterThreshold = new List<int>();
+            var afterThreshold = new List<int>(afterVariance.Count);
             foreach (var j in afterVariance)
             {
-                if (totalHoursByIndex[j] < minHours)
-                {
-                    dropped.Add(new DroppedFeature
-                    {
-                        Name = input.FeatureNames[j],
-                        Dimension = dimension,
-                        TotalHours = totalHoursByIndex[j],
-                        Reason = "below hour threshold"
-                    });
-                    continue;
-                }
-
-                afterThreshold.Add(j);
+                if (totalHoursByIndex[j] >= minHours)
+                    afterThreshold.Add(j);
             }
 
-            // Step 3: dimension cap.
-            var cap = _options.DimensionCaps.TryGetValue(dimension, out var c)
-                ? c
+            var cap = _options.DimensionCaps.TryGetValue(dimension, out var configuredCap)
+                ? configuredCap
                 : int.MaxValue;
 
             if (afterThreshold.Count <= cap)
@@ -541,28 +402,9 @@ public sealed class FeaturePruner(FeaturePruningOptions? options = null)
             }
 
             var sortedByHours = afterThreshold
-                .OrderByDescending(j => totalHoursByIndex[j])
-                .ToList();
+                .OrderByDescending(j => totalHoursByIndex[j]);
 
-            for (var k = 0; k < sortedByHours.Count; k++)
-            {
-                var j = sortedByHours[k];
-
-                if (k < cap)
-                {
-                    keptIndices.Add(j);
-                }
-                else
-                {
-                    dropped.Add(new DroppedFeature
-                    {
-                        Name = input.FeatureNames[j],
-                        Dimension = dimension,
-                        TotalHours = totalHoursByIndex[j],
-                        Reason = "over dimension cap"
-                    });
-                }
-            }
+            keptIndices.AddRange(sortedByHours.Take(cap));
         }
 
         // Preserve original column order.
@@ -581,22 +423,12 @@ public sealed class FeaturePruner(FeaturePruningOptions? options = null)
             newValues[i] = row;
         }
 
-        var pruned = new FeatureMatrix
+        return new FeatureMatrix
         {
             Months = input.Months,
             FeatureNames = newNames,
             Values = newValues
         };
-
-        report = new PruningReport
-        {
-            RetainedFeatureNames = newNames,
-            DroppedFeatures = dropped,
-            OriginalFeatureCount = input.FeatureNames.Count,
-            RetainedFeatureCount = newNames.Count
-        };
-
-        return pruned;
     }
 
     private static double Total(double[][] values, int columnIndex)
@@ -626,99 +458,6 @@ public sealed class FeaturePruner(FeaturePruningOptions? options = null)
         }
 
         return sq / n;
-    }
-
-    private static List<int> PruneByCorrelation(
-    FeatureMatrix input,
-    List<int> keptIndices,
-    double maxAbsCorr,
-    bool orderByMagnitude,
-    List<DroppedFeature> dropped)
-    {
-        int n = input.Values.Length;
-
-        // Precompute mean and std for each candidate.
-        var stats = new Dictionary<int, (double Mean, double Std)>();
-        foreach (var j in keptIndices)
-        {
-            double sum = 0;
-            for (int i = 0; i < n; i++) sum += input.Values[i][j];
-            double mean = sum / n;
-
-            double sq = 0;
-            for (int i = 0; i < n; i++)
-            {
-                double d = input.Values[i][j] - mean;
-                sq += d * d;
-            }
-            stats[j] = (mean, Math.Sqrt(sq / n));
-        }
-
-        // Order of consideration. Higher total |value| wins collisions.
-        var ordered = keptIndices.AsEnumerable();
-        if (orderByMagnitude)
-        {
-            ordered = ordered.OrderByDescending(j =>
-            {
-                double s = 0;
-                for (int i = 0; i < n; i++) s += Math.Abs(input.Values[i][j]);
-                return s;
-            });
-        }
-
-        var kept = new List<int>();
-        foreach (var j in ordered)
-        {
-            var (meanJ, stdJ) = stats[j];
-            if (stdJ < 1e-12)
-            {
-                dropped.Add(new DroppedFeature
-                {
-                    Name = input.FeatureNames[j],
-                    Dimension = DimensionOf(input.FeatureNames[j]),
-                    TotalHours = Total(input.Values, j),
-                    Reason = "constant"
-                });
-                continue;
-            }
-
-            bool collides = false;
-            foreach (var k in kept)
-            {
-                var (meanK, stdK) = stats[k];
-                if (stdK < 1e-12) continue;
-
-                double corr = 0;
-                for (int i = 0; i < n; i++)
-                    corr += (input.Values[i][j] - meanJ)
-                          * (input.Values[i][k] - meanK);
-                corr /= n * stdJ * stdK;
-
-                if (Math.Abs(corr) > maxAbsCorr)
-                {
-                    collides = true;
-                    dropped.Add(new DroppedFeature
-                    {
-                        Name = input.FeatureNames[j],
-                        Dimension = DimensionOf(input.FeatureNames[j]),
-                        TotalHours = Total(input.Values, j),
-                        Reason = $"corr {corr:F3} w/ {input.FeatureNames[k]}"
-                    });
-                    break;
-                }
-            }
-
-            if (!collides) kept.Add(j);
-        }
-
-        kept.Sort();
-        return kept;
-    }
-
-    private static string DimensionOf(string featureName)
-    {
-        var idx = featureName.IndexOf(':');
-        return idx < 0 ? "(scalar)" : featureName[..idx];
     }
 }
 

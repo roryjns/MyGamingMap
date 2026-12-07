@@ -1,83 +1,155 @@
-import { Button, Flex, Heading, Text, Box, Carousel, IconButton, useBreakpointValue } from "@chakra-ui/react"
+
+import {
+    Button, Flex, Heading, Text, Box, Carousel, IconButton,
+    useBreakpointValue,
+} from "@chakra-ui/react"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
-import type { Era, EraComponent } from "../Map";
-import { LuArrowLeft, LuArrowRight } from "react-icons/lu";
+import type { Era, EraComponent } from "../Map"
+import { LuArrowLeft, LuArrowRight } from "react-icons/lu"
 import { Countdown } from "../era-components/Countdown"
-import { Callout } from "../era-components/Callout";
+import { Callout } from "../era-components/Callout"
 import { BarChart } from "../era-components/BarChart"
-import { DonutChart } from "../era-components/DonutChart";
-import { Grid } from "../era-components/Grid";
-import { Drought } from "../era-components/Drought";
-import { Timeline } from "../era-components/Timeline";
-import { Quiz } from "../era-components/Quiz";
-import { Summary } from "../era-components/Summary";
+import { DonutChart } from "../era-components/DonutChart"
+import { Grid } from "../era-components/Grid"
+import { Drought } from "../era-components/Drought"
+import { Timeline } from "../era-components/Timeline"
+import { Quiz } from "../era-components/Quiz"
+import { Summary } from "../era-components/Summary"
+import { useComponentProgress } from "../../hooks/useComponentProgress"
+
+type EraViewProps = {
+    era: Era
+    eraIndex: number
+    totalEras: number
+    color?: string
+    onBack: () => void
+    onComplete?: () => void
+    componentProgress: ReturnType<typeof useComponentProgress>
+}
 
 export function EraView({
     era,
     eraIndex,
     totalEras,
     color = "brand.yellow",
-    onBack
-}: {
-    era: Era;
-    eraIndex: number;
-    totalEras: number;
-    color?: string;
-    onBack: () => void
-}) {
-    const [currentComponentIndex, setCurrentComponentIndex] = useState(0)
-    const isMobile = useBreakpointValue({ base: true, md: false })
+    onBack,
+    onComplete,
+    componentProgress,
+}: EraViewProps) {
+    const { isCompleted, markComplete, isUnlocked, getData, saveData } =
+        componentProgress
 
+    const isMobile = useBreakpointValue({ base: true, md: false })
+    const itemGroupRef = useRef<HTMLDivElement>(null)
+
+    const [currentComponentIndex, setCurrentComponentIndex] = useState(
+        () => getData<number>(era.start, -1) ?? 0
+    )
+    const pendingComponentIndex = useRef<number | null>(null)
+    const activationFrame = useRef<number | null>(null)
     const [isMounted, setIsMounted] = useState(false)
     const [showCarousel, setShowCarousel] = useState(false)
+    const [contentHeight, setContentHeight] = useState<number>()
 
-    // refs for height measurement
-    const itemGroupRef = useRef<HTMLDivElement>(null)
-    const [contentHeight, setContentHeight] = useState<number | undefined>(undefined)
+    const currentComponent = era.components[currentComponentIndex]
+    const isOnSummary = currentComponent?.type === "summary"
+
+    const unlockedComponents = era.components
+        .map((component, index) => ({ component, index }))
+        .filter(({ index }) => isUnlocked(era.start, index))
+
+    const currentPage = unlockedComponents.findIndex(
+        ({ index }) => index === currentComponentIndex
+    )
+
+    const canGoNext = currentPage < unlockedComponents.length - 1
+
+    const handleBack = () => {
+        if (isOnSummary) onComplete?.()
+        onBack()
+    }
 
     useEffect(() => {
-        window.scrollTo({ top: 0, behavior: "instant" })
+        setCurrentComponentIndex(getData<number>(era.start, -1) ?? 0)
+        pendingComponentIndex.current = null
+    }, [era.start, getData])
+
+    useEffect(() => {
+        saveData(era.start, -1, currentComponentIndex)
+    }, [era.start, currentComponentIndex, saveData])
+
+    // Scroll to the top when opening an era.
+    useEffect(() => {
+        window.scrollTo({ top: 0, behavior: "smooth" })
     }, [])
 
+    // Mount the carousel after the initial fade-in.
     useEffect(() => {
-        let raf2 = 0
-        const raf1 = requestAnimationFrame(() => {
-            raf2 = requestAnimationFrame(() => {
-                setIsMounted(true)
-                // one more frame so the fade has actually painted before the
-                // Carousel does its first measure
-                requestAnimationFrame(() => setShowCarousel(true))
-            })
+        let secondFrame: number | undefined
+
+        const firstFrame = requestAnimationFrame(() => {
+            setIsMounted(true)
+            secondFrame = requestAnimationFrame(() => setShowCarousel(true))
         })
+
         return () => {
-            cancelAnimationFrame(raf1)
-            cancelAnimationFrame(raf2)
+            cancelAnimationFrame(firstFrame)
+            if (secondFrame !== undefined) cancelAnimationFrame(secondFrame)
         }
     }, [])
 
-    // Height = active item only. useLayoutEffect so the first paint is correct.
+    // Measure only the active slide to animate the carousel height.
     useLayoutEffect(() => {
         if (!showCarousel) return
+
         const group = itemGroupRef.current
-        if (!group) return
+        const active = group?.querySelector<HTMLElement>(
+            `[data-slide-content="${currentComponentIndex}"]`
+        )
+
+        if (!active) return
 
         const measure = () => {
-            const active = group.querySelector<HTMLElement>(
-                `[data-slide-content="${currentComponentIndex}"]`
-            )
-
-            if (active) setContentHeight(active.offsetHeight)
+            setContentHeight(active.getBoundingClientRect().height)
         }
 
         measure()
 
-        const ro = new ResizeObserver(measure)
-        group
-            .querySelectorAll<HTMLElement>("[data-slide-content]")
-            .forEach((el) => ro.observe(el))
+        const observer = new ResizeObserver(measure)
+        observer.observe(active)
 
-        return () => ro.disconnect()
+        return () => observer.disconnect()
     }, [showCarousel, currentComponentIndex])
+
+    useEffect(() => {
+        const group = itemGroupRef.current
+        if (!group) return
+
+        const handleScrollEnd = () => {
+            const pending = pendingComponentIndex.current
+
+            if (pending === null) return
+
+            if (activationFrame.current !== null) {
+                cancelAnimationFrame(activationFrame.current)
+                activationFrame.current = null
+            }
+
+            pendingComponentIndex.current = null
+            setCurrentComponentIndex(pending)
+        }
+
+        group.addEventListener("scrollend", handleScrollEnd)
+
+        return () => {
+            group.removeEventListener("scrollend", handleScrollEnd)
+
+            if (activationFrame.current !== null) {
+                cancelAnimationFrame(activationFrame.current)
+                activationFrame.current = null
+            }
+        }
+    }, [showCarousel])
 
     return (
         <Box
@@ -92,220 +164,382 @@ export function EraView({
                 transition: "opacity 0.6s ease-out, transform 0.6s ease-out",
             }}
         >
-            <Box w="full">
-                {isMobile ? (
-                    // --- PORTRAIT LAYOUT ---
-                    <Flex direction="column" align="flex-start" gap={4} w="100%">
-                        {/* Back Button (Top Left) */}
-                        <Button
-                            variant="outline"
-                            onClick={onBack}
-                            borderRadius="full"
-                            borderWidth="2px"
-                            borderColor="fg.muted"
-                            fontSize="md"
-                            _hover={{ _dark: { bg: "brand.dark_blue" } }}
-                        >
-                            ‹ Back to Map
-                        </Button>
+            <EraHeader
+                isMobile={isMobile}
+                isMounted={isMounted}
+                eraIndex={eraIndex}
+                totalEras={totalEras}
+                isOnSummary={isOnSummary}
+                onBack={handleBack}
+            />
 
-                        {/* Era X of Y (Centered below button) */}
-                        <Flex align="center" justify="center" gap={4} w="100%" mb={4}>
-                            <Box
-                                w="60px"
-                                h="3px"
-                                bg="currentColor"
-                                borderRadius="full"
-                                style={{
-                                    transform: isMounted ? "scaleX(1)" : "scaleX(0.15)",
-                                    transformOrigin: "right center",
-                                    transition: "transform 1.5s cubic-bezier(0.2, 0.8, 0.2, 1)",
-                                }}
-                            />
-                            <Text color="fg" fontWeight="bold" whiteSpace="nowrap">Era {eraIndex + 1} of {totalEras}</Text>
-                            <Box
-                                w="60px"
-                                h="3px"
-                                bg="currentColor"
-                                borderRadius="full"
-                                style={{
-                                    transform: isMounted ? "scaleX(1)" : "scaleX(0.15)",
-                                    transformOrigin: "left center",
-                                    transition: "transform 1.5s cubic-bezier(0.2, 0.8, 0.2, 1)",
-                                }}
-                            />
-                        </Flex>
-                    </Flex>
-                ) : (
-                    // --- LANDSCAPE LAYOUT ---
-                    <Box
-                        display="grid"
-                        gridTemplateColumns="1fr auto 1fr"
-                        alignItems="center"
-                        width="100%"
+            <Box minH="27rem" w="full">
+                {era.components.length === 0 ? (
+                    <Text textAlign="center" color="fg" fontSize="xl">
+                        No components available for this era.
+                    </Text>
+                ) : showCarousel ? (
+                    <Carousel.Root
+                        slideCount={unlockedComponents.length}
+                        w="full"
+                        minW="0"
+                        touchAction="pan-x pan-y"
+                        onPageChange={({ page }) => {
+                            const activeElement = document.activeElement as HTMLElement | null
+
+                            const focusedItem = activeElement?.closest(
+                                '[data-scope="carousel"][data-part="item"]'
+                            )
+
+                            if (focusedItem) {
+                                const focusedIndex = Number(
+                                    focusedItem.getAttribute("data-index")
+                                )
+
+                                if (focusedIndex !== page) {
+                                    activeElement?.blur()
+                                }
+                            }
+
+                            const selected = unlockedComponents[page]
+
+                            if (!selected) return
+
+                            pendingComponentIndex.current = selected.index
+
+                            // Fallback for touch swipes, where scrollend can fire
+                            // before Chakra's onPageChange callback.
+                            if (activationFrame.current !== null) {
+                                cancelAnimationFrame(activationFrame.current)
+                            }
+
+                            const group = itemGroupRef.current
+
+                            if (!group) return
+
+                            let previousScrollLeft = group.scrollLeft
+                            let stableFrames = 0
+                            let frames = 0
+
+                            const checkScroll = () => {
+                                frames++
+
+                                const currentScrollLeft = group.scrollLeft
+
+                                if (
+                                    frames > 2 &&
+                                    Math.abs(currentScrollLeft - previousScrollLeft) < 0.5
+                                ) {
+                                    stableFrames++
+                                } else {
+                                    stableFrames = 0
+                                }
+
+                                previousScrollLeft = currentScrollLeft
+
+                                if (stableFrames >= 6) {
+                                    const pending = pendingComponentIndex.current
+
+                                    if (pending !== null) {
+                                        pendingComponentIndex.current = null
+                                        activationFrame.current = null
+                                        setCurrentComponentIndex(pending)
+                                    }
+
+                                    return
+                                }
+
+                                activationFrame.current = requestAnimationFrame(checkScroll)
+                            }
+
+                            activationFrame.current = requestAnimationFrame(checkScroll)
+
+                            window.scrollTo({ top: 0, behavior: "smooth" })
+                        }}
                     >
-                        {/* Left Column: Back Button */}
-                        <Box>
-                            <Button
-                                variant="outline"
-                                onClick={onBack}
-                                borderRadius="full"
-                                borderWidth="2px"
-                                borderColor="fg.muted"
-                                fontSize="md"
-                                _hover={{ _dark: { bg: "brand.dark_blue" } }}
+                        <Box
+                            w="full"
+                            position="relative"
+                            overflow="hidden"
+                            style={{
+                                height: contentHeight,
+                                transition: "height 0.3s ease",
+                            }}
+                        >
+                            <Carousel.ItemGroup
+                                ref={itemGroupRef}
+                                w="full"
+                                style={{
+                                    touchAction: "pan-x pan-y"
+                                }}
                             >
-                                ‹ Back to Map
-                            </Button>
+                                {unlockedComponents.map(({ component, index }) => {
+                                    const isActive = currentComponentIndex === index
+
+                                    return (
+                                        <Carousel.Item
+                                            key={index}
+                                            index={index}
+                                            pointerEvents={isActive ? "auto" : "none"}
+                                            minW={0}
+                                            minH={0}
+                                            alignSelf="flex-start"
+                                        >
+                                            <Box
+                                                data-slide-content={index}
+                                                inert={!isActive}
+                                                aria-hidden={!isActive}
+                                            >
+                                                <Box textAlign="center">
+                                                    <Heading color="fg" className="page-title">
+                                                        {component.title || "Era Highlight"}
+                                                    </Heading>
+                                                    <Text className="page-subtitle">
+                                                        {component.description || ""}
+                                                    </Text>
+                                                </Box>
+
+                                                <Flex
+                                                    justify="center"
+                                                    w="full"
+                                                    minW={0}
+                                                    py={4}
+                                                    minH={"20rem"}
+                                                >
+                                                    <ComponentRenderer
+                                                        component={component}
+                                                        isActive={isActive}
+                                                        isCompleted={isCompleted(era.start, index)}
+                                                        onComplete={() => markComplete(era.start, index)}
+                                                        savedData={getData(era.start, index)}
+                                                        onSaveData={(data) => saveData(era.start, index, data)}
+                                                        color={color}
+                                                        onBack={handleBack}
+                                                    />
+                                                </Flex>
+                                            </Box>
+                                        </Carousel.Item>
+                                    )
+                                })}
+                            </Carousel.ItemGroup>
                         </Box>
 
-                        {/* Center Column: Era X of Y */}
-                        <Flex align="center" gap={4}>
-                            <Box
-                                w="60px"
-                                h="3px"
-                                bg="currentColor"
-                                borderRadius="full"
-                                style={{
-                                    transform: isMounted ? "scaleX(1)" : "scaleX(0.15)",
-                                    transformOrigin: "right center",
-                                    transition: "transform 1.5s cubic-bezier(0.2, 0.8, 0.2, 1)",
-                                }}
-                            />
-                            <Text color="fg" fontWeight="bold" whiteSpace="nowrap">Era {eraIndex + 1} of {totalEras}</Text>
-                            <Box
-                                w="60px"
-                                h="3px"
-                                bg="currentColor"
-                                borderRadius="full"
-                                style={{
-                                    transform: isMounted ? "scaleX(1)" : "scaleX(0.15)",
-                                    transformOrigin: "left center",
-                                    transition: "transform 1.5s cubic-bezier(0.2, 0.8, 0.2, 1)",
-                                }}
-                            />
-                        </Flex>
+                        <Carousel.Control justifyContent="center" gap={6}>
+                            <Carousel.PrevTrigger asChild>
+                                <IconButton size="sm" variant="outline" aria-label="Previous">
+                                    <LuArrowLeft />
+                                </IconButton>
+                            </Carousel.PrevTrigger>
 
-                        {/* Right Column: Empty (1fr) to balance the left column */}
-                        <Box />
-                    </Box>
-                )}
+                            <Flex justify="center" gap={2}>
+                                {era.components.map((_, index) => {
+                                    const locked = index > 0 && !isUnlocked(era.start, index)
+
+                                    return (
+                                        <Carousel.Indicator
+                                            key={index}
+                                            index={index}
+                                            disabled={locked}
+                                            pointerEvents={locked ? "none" : "auto"}
+                                            bg={locked ? "fg.subtle" : "fg"}
+                                            _hover={{
+                                                bg: !locked ? color : "fg",
+                                            }}
+                                            _current={{
+                                                bg: color,
+                                            }}
+                                        />
+                                    )
+                                })}
+                            </Flex>
+
+                            <Carousel.NextTrigger asChild>
+                                <IconButton
+                                    size="sm"
+                                    variant="outline"
+                                    aria-label="Next"
+                                    disabled={!canGoNext}
+                                >
+                                    <LuArrowRight />
+                                </IconButton>
+                            </Carousel.NextTrigger>
+                        </Carousel.Control>
+                    </Carousel.Root>
+                ) : null}
+            </Box>
+        </Box >
+    )
+}
+
+function EraHeader({
+    isMobile,
+    isMounted,
+    eraIndex,
+    totalEras,
+    isOnSummary,
+    onBack,
+}: {
+    isMobile: boolean | undefined
+    isMounted: boolean
+    eraIndex: number
+    totalEras: number
+    isOnSummary: boolean
+    onBack: () => void
+}) {
+    const backButton = (
+        <Button
+            variant="outline"
+            onClick={onBack}
+            borderRadius="full"
+            borderWidth="2px"
+            borderColor="fg.muted"
+            fontSize="md"
+            visibility={isOnSummary ? "hidden" : "visible"}
+            pointerEvents={isOnSummary ? "none" : "auto"}
+            _hover={{ _dark: { bg: "brand.dark_blue" } }}
+        >
+            ‹ Back to Map
+        </Button>
+    )
+
+    const eraIndicator = (
+        <Flex align="center" justify="center" gap={4}>
+            <Box
+                w="60px"
+                h="3px"
+                bg="currentColor"
+                borderRadius="full"
+                style={{
+                    transform: isMounted ? "scaleX(1)" : "scaleX(0.15)",
+                    transformOrigin: "right center",
+                    transition: "transform 1.5s cubic-bezier(0.2, 0.8, 0.2, 1)",
+                }}
+            />
+
+            <Text color="fg" fontWeight="bold" whiteSpace="nowrap">
+                Era {eraIndex + 1} of {totalEras}
+            </Text>
+
+            <Box
+                w="60px"
+                h="3px"
+                bg="currentColor"
+                borderRadius="full"
+                style={{
+                    transform: isMounted ? "scaleX(1)" : "scaleX(0.15)",
+                    transformOrigin: "left center",
+                    transition: "transform 1.5s cubic-bezier(0.2, 0.8, 0.2, 1)",
+                }}
+            />
+        </Flex>
+    )
+
+    return isMobile ? (
+        <Flex direction="column" align="flex-start" gap={4} w="full">
+            {backButton}
+            <Box w="full" mb={4}>
+                {eraIndicator}
+            </Box>
+        </Flex>
+    ) : (
+        <Box
+            display="grid"
+            gridTemplateColumns="1fr auto 1fr"
+            alignItems="center"
+            w="full"
+        >
+            <Box>
+                {backButton}
             </Box>
 
-            {/* Main Content Area */}
-            {showCarousel ? (
-                <Carousel.Root
-                    slideCount={era.components.length}
-                    onPageChange={(e) => {
-                        setCurrentComponentIndex(e.page)
-                        // Drop focus from any element in the now-hidden previous slide.
-                        if (document.activeElement instanceof HTMLElement) {
-                            document.activeElement.blur()
-                        }
-                        window.scrollTo({ top: 0, behavior: "smooth" })
-                    }}
-                    w="full"
-                    minW="0"
-                >
-                    <Box ref={itemGroupRef} w="full"
-                        position="relative"
-                        overflow="hidden"
-                        style={{
-                            height: contentHeight,
-                            transition: "height 0.3s ease",
-                        }}>
-                        <Carousel.ItemGroup w="full" position="absolute" top={0} left={0}>
-                            {era.components.map((component, index) => {
-                                const isActive = currentComponentIndex === index
-                                return (
-                                    <Carousel.Item
-                                        key={index}
-                                        index={index}
-                                        pointerEvents={isActive ? "auto" : "none"}
-                                        minW={0}
-                                        minH={0}
-                                        alignSelf="flex-start"        // ← don't stretch to the tallest sibling
-                                    >
-                                        <Box data-slide-content={index}>
-                                            <Box mb="0" textAlign="center">
-                                                <Heading color="fg" className="page-title">{component.title || "Era Highlight"}</Heading>
-                                                <Text className="page-subtitle">{component.description || ""}</Text>
-                                            </Box>
-                                            <Flex justifyContent="center" w="100%" minW="0" overflow="hidden" py={4} minH="20rem">
-                                                <ComponentRenderer component={component} isActive={isActive} color={color} />
-                                            </Flex>
-                                        </Box>
-                                    </Carousel.Item>
-                                )
-                            })}
-                        </Carousel.ItemGroup>
-                    </Box>
+            {eraIndicator}
 
-                    <Carousel.Control justifyContent="center" gap={6}>
-                        <Carousel.PrevTrigger asChild>
-                            <IconButton size="sm" variant="outline" aria-label="Previous">
-                                <LuArrowLeft />
-                            </IconButton>
-                        </Carousel.PrevTrigger>
-
-                        <Carousel.Indicators />
-
-                        <Carousel.NextTrigger asChild>
-                            <IconButton size="sm" variant="outline" aria-label="Next">
-                                <LuArrowRight />
-                            </IconButton>
-                        </Carousel.NextTrigger>
-                    </Carousel.Control>
-                </Carousel.Root>
-            ) : (
-                <Box textAlign="center" mt={20}>
-                    <Text color="fg.muted">No components to display for this era.</Text>
-                </Box>
-            )}
+            <Box />
         </Box>
     )
 }
 
-function ComponentRenderer({ component, isActive, color }: { component: EraComponent; isActive: boolean, color: string }) {
+
+function ComponentRenderer({
+    component,
+    isActive,
+    isCompleted,
+    onComplete,
+    savedData,
+    onSaveData,
+    color,
+    onBack,
+}: {
+    component: EraComponent
+    isActive: boolean
+    isCompleted: boolean
+    onComplete: () => void
+    savedData: unknown
+    onSaveData: (data: unknown) => void
+    color: string
+    onBack: () => void
+}) {
+    const common = { isActive, isCompleted, onComplete, color }
+
     switch (component.type) {
         case "countdown":
-            return <Countdown entries={component.entries} isActive={isActive} color={color} />
+            return <Countdown {...common} entries={component.entries} />
+
         case "callout":
-            return <Callout entries={component.entries} isActive={isActive} color={color} />
+            return <Callout {...common} entries={component.entries} />
+
         case "bar":
-            return <BarChart entries={component.entries} isActive={isActive} color={color} />
+            return <BarChart {...common} entries={component.entries} />
+
         case "donut":
-            return <DonutChart entries={component.entries} isActive={isActive} />
+            return (
+                <DonutChart
+                    isActive={isActive}
+                    isCompleted={isCompleted}
+                    onComplete={onComplete}
+                    entries={component.entries}
+                />
+            )
+
         case "grid":
-            return <Grid entries={component.entries} isActive={isActive} color={color} />
+            return <Grid {...common} entries={component.entries} />
+
         case "drought":
-            return <Drought
-                entries={component.entries}
-                durationLabel={(component as any).durationLabel ?? ""}
-                isActive={isActive}
-                color={color}
-            />
+            return (
+                <Drought
+                    {...common}
+                    entries={component.entries}
+                    durationLabel={(component as any).durationLabel ?? ""}
+                />
+            )
+
         case "timeline":
-            return <Timeline entries={component.entries} isActive={isActive} color={color} />
+            return <Timeline {...common} entries={component.entries} />
+
         case "quiz":
             return (
                 <Quiz
+                    {...common}
                     question={component.title}
                     options={(component as any).options ?? []}
                     correctIndex={(component as any).correctIndex ?? 0}
-                    explanation={(component as any).explanation ?? undefined}
-                    isActive={isActive}
-                    color={color}
+                    explanation={(component as any).explanation}
+                    savedSelectedIndex={savedData as number | undefined}
+                    onSaveAnswer={onSaveData}
                 />
             )
+
         case "summary":
             return (
                 <Summary
                     summary={(component as any).summary ?? ""}
                     isActive={isActive}
-                    color={color}
+                    isCompleted={isCompleted}
+                    onComplete={onComplete}
+                    onBack={onBack}
                 />
             )
+
         default:
             return <Text color="fg">Unknown component type: {component.type}</Text>
     }

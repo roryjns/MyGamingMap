@@ -3,11 +3,11 @@
 }
 
 .logo-route path {
-  fill:none;
+  fill: none;
   stroke: currentColor;
   stroke-width: 6.5;
   stroke-dasharray: 25 12;
-  stroke-linecap:square;
+  stroke-linecap: square;
 }
 
 .shimmer-text {
@@ -33,6 +33,14 @@
   100% {
     background-position: -200% 0;
   }
+}
+
+/* All tabs should look inactive on static pages,
+   without disabling their keyboard or mouse interaction. */
+header [data-static] {
+    color: var(--chakra-colors-fg-muted);
+    background: transparent;
+    box-shadow: none;
 }
 
 .page-title {
@@ -83,5 +91,15 @@
   100% {
     opacity: 1;
     transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes draw-edge {
+  from {
+    stroke-dashoffset: 1;
+  }
+
+  to {
+    stroke-dashoffset: 0;
   }
 }

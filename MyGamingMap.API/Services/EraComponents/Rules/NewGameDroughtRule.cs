@@ -46,7 +46,7 @@ public sealed class NewGameDroughtRule : IEraComponentRule
         return new DroughtComponent
         {
             Title = "A Quiet Time",
-            Description = "A long stretch with nothing new.",
+            Description = "A long stretch with no new games.",
             Entries = entries,
             DurationLabel = FormatDurationLabel(drought.LastGameBefore, drought.FirstGameAfter, drought.DurationDays),
         };

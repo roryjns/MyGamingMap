@@ -20,6 +20,6 @@ public sealed class TopThemesRule : ChartRule
     {
         // Because ChartMerge has already ordered the slices descending, the first slice is the top theme.
         var topTheme = slices[0].Label;
-        return $"{topTheme} was the defining theme of this era.";
+        return $"{topTheme} was the defining theme of the era.";
     }
 }

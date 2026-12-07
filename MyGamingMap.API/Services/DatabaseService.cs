@@ -19,17 +19,28 @@ public class DatabaseService(MyGamingMapContext context)
         { "PlayStation VR2", "PS5" }
     };
 
-    public async Task<HashSet<string>> GetFailedLookupKeys()
+    public async Task<HashSet<string>> GetFailedLookupKeys(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var retryThreshold = DateTimeOffset.UtcNow.AddDays(-30);
-        var expiredLookups = await context.FailedLookups.Where(f => f.DateAdded < retryThreshold).ToListAsync();
-        context.FailedLookups.RemoveRange(expiredLookups);
-        await context.SaveChangesAsync();
-        return await context.FailedLookups.Select(f => $"{f.Name}|{f.Platform}").ToHashSetAsync();
+
+        // Delete expired entries in the database instead of materialising and
+        // tracking every expired row before deleting it.
+        await context.FailedLookups
+            .Where(f => f.DateAdded < retryThreshold)
+            .ExecuteDeleteAsync(cancellationToken);
+
+        return await context.FailedLookups
+            .AsNoTracking()
+            .Select(f => f.Name + "|" + f.Platform)
+            .ToHashSetAsync(cancellationToken);
     }
 
-    public async Task<Dictionary<long, Game>> GetGamesByIGDBIds(IEnumerable<long> igdbIds)
+    public async Task<Dictionary<long, Game>> GetGamesByIGDBIds(
+        IEnumerable<long> igdbIds,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var ids = igdbIds.Distinct().ToList();
 
         if (ids.Count == 0) return [];
@@ -38,56 +49,133 @@ public class DatabaseService(MyGamingMapContext context)
             .AsNoTracking()
             .AsSplitQuery()
             .Where(g => ids.Contains(g.IGDBId))
-            .Include(g => g.Collections)
             .Include(g => g.Franchises)
-            .Include(g => g.GameEngines)
             .Include(g => g.GameModes)
-            .Include(g => g.GameType)
             .Include(g => g.Genres)
-            .Include(g => g.PlayerPerspectives)
-            .Include(g => g.Screenshots)
             .Include(g => g.Themes)
             .Include(g => g.InvolvedCompanies)
                 .ThenInclude(ic => ic.Company)
             .Include(g => g.ReleaseDates)
                 .ThenInclude(rd => rd.Region)
-            .ToDictionaryAsync(g => g.IGDBId);
+            .ToDictionaryAsync(g => g.IGDBId, cancellationToken);
     }
 
-    public async Task<long?> GetIGDBId(int? conceptId, IEnumerable<string?> npCommunicationIds)
+    public async Task<Dictionary<PlayerGame, long>> GetIGDBIds(
+        IEnumerable<PlayerGame> playerGames,
+        CancellationToken cancellationToken = default)
     {
-        var npIds = npCommunicationIds?
-            .Where(id => id != null)
-            .Distinct()
-            .ToList() ?? [];
+        cancellationToken.ThrowIfCancellationRequested();
+        var games = playerGames.ToList();
+        if (games.Count == 0) return [];
 
-        // Prefer NP Communication ID because it is more specific
-        if (npIds.Count > 0)
+        var communicationIdsByGame = new Dictionary<PlayerGame, List<string>>();
+        var allCommunicationIds = new HashSet<string>(StringComparer.Ordinal);
+        var conceptIds = new HashSet<int>();
+
+        foreach (var playerGame in games)
         {
-            var npMatch = await context.GameMappings
-                .Where(m => npIds.Contains(m.NpCommunicationId!))
-                .Select(m => (long?)m.IGDBId)
-                .FirstOrDefaultAsync();
+            cancellationToken.ThrowIfCancellationRequested();
+            var communicationIds = playerGame.TrophyData
+                .Where(t => t.NpCommunicationId != null)
+                .Select(t => t.NpCommunicationId!)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
 
-            if (npMatch != null) return npMatch;
+            communicationIdsByGame[playerGame] = communicationIds;
+            allCommunicationIds.UnionWith(communicationIds);
+
+            if (playerGame.ConceptId.HasValue)
+                conceptIds.Add(playerGame.ConceptId.Value);
         }
 
-        // Fall back to ConceptId
-        if (conceptId != null)
-        {
-            var conceptMatch = await context.GameMappings
-                .Where(m => m.ConceptId == conceptId)
-                .Select(m => (long?)m.IGDBId)
-                .FirstOrDefaultAsync();
+        if (allCommunicationIds.Count == 0 && conceptIds.Count == 0)
+            return [];
 
-            if (conceptMatch != null) return conceptMatch;
+        // Resolve all profile mappings with one query rather than issuing up to
+        // two database queries for every PSN game.
+        IQueryable<GameMapping> mappingQuery = context.GameMappings.AsNoTracking();
+
+        if (allCommunicationIds.Count > 0 && conceptIds.Count > 0)
+        {
+            mappingQuery = mappingQuery.Where(m =>
+                (m.NpCommunicationId != null && allCommunicationIds.Contains(m.NpCommunicationId)) ||
+                (m.ConceptId.HasValue && conceptIds.Contains(m.ConceptId.Value)));
+        }
+        else if (allCommunicationIds.Count > 0)
+        {
+            mappingQuery = mappingQuery.Where(m =>
+                m.NpCommunicationId != null && allCommunicationIds.Contains(m.NpCommunicationId));
+        }
+        else
+        {
+            mappingQuery = mappingQuery.Where(m =>
+                m.ConceptId.HasValue && conceptIds.Contains(m.ConceptId.Value));
         }
 
-        return null;
+        var mappings = await mappingQuery
+            .OrderBy(m => m.Id)
+            .Select(m => new
+            {
+                m.Id,
+                m.IGDBId,
+                m.ConceptId,
+                m.NpCommunicationId
+            })
+            .ToListAsync(cancellationToken);
+
+        var mappingsByCommunicationId = new Dictionary<string, (long MappingId, long IGDBId)>(StringComparer.Ordinal);
+        var mappingsByConceptId = new Dictionary<int, long>();
+
+        foreach (var mapping in mappings)
+        {
+            if (mapping.NpCommunicationId != null)
+                mappingsByCommunicationId.TryAdd(
+                    mapping.NpCommunicationId,
+                    (mapping.Id, mapping.IGDBId));
+
+            if (mapping.ConceptId.HasValue)
+                mappingsByConceptId.TryAdd(mapping.ConceptId.Value, mapping.IGDBId);
+        }
+
+        var result = new Dictionary<PlayerGame, long>();
+
+        foreach (var playerGame in games)
+        {
+            // Prefer the earliest matching NP Communication ID mapping,
+            // matching the original preference for the more specific key.
+            (long MappingId, long IGDBId)? communicationMatch = null;
+
+            foreach (var communicationId in communicationIdsByGame[playerGame])
+            {
+                if (mappingsByCommunicationId.TryGetValue(communicationId, out var candidate) &&
+                    (communicationMatch == null || candidate.MappingId < communicationMatch.Value.MappingId))
+                {
+                    communicationMatch = candidate;
+                }
+            }
+
+            if (communicationMatch.HasValue)
+            {
+                result.TryAdd(playerGame, communicationMatch.Value.IGDBId);
+                continue;
+            }
+
+            // Fall back to ConceptId only when no NP Communication ID matched.
+            if (playerGame.ConceptId.HasValue &&
+                mappingsByConceptId.TryGetValue(playerGame.ConceptId.Value, out var conceptMatch))
+            {
+                result.TryAdd(playerGame, conceptMatch);
+            }
+        }
+
+        return result;
     }
 
-    public async Task SaveGame(IGDB.Models.Game game)
+    public async Task SaveGame(
+        IGDB.Models.Game game,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (game.Id == null) return;
 
         var existingGame = await context.Games
@@ -103,7 +191,7 @@ public class DatabaseService(MyGamingMapContext context)
             .Include(g => g.Themes)
             .Include(g => g.ReleaseDates)
             .AsSplitQuery()
-            .FirstOrDefaultAsync(g => g.IGDBId == game.Id.Value);
+            .FirstOrDefaultAsync(g => g.IGDBId == game.Id.Value, cancellationToken);
 
         // No update required
         var gameNeedsUpdate = existingGame == null || existingGame.UpdatedAt < game.UpdatedAt;
@@ -139,135 +227,119 @@ public class DatabaseService(MyGamingMapContext context)
             dbGame.Storyline = game.Storyline;
             dbGame.Summary = game.Summary;
             dbGame.UpdatedAt = game.UpdatedAt ?? DateTimeOffset.MinValue;
-            dbGame.ReleaseDates = await GetReleaseDates(game);
+            dbGame.ReleaseDates = await GetReleaseDates(game, cancellationToken);
             dbGame.Screenshots = await GetOrCreateIGDBEntities(
-                game.Screenshots?.Values.Where(s => s.Id != null).Select(s => s.Id!.Value) ?? [],
-                id =>
+                game.Screenshots?.Values,
+                s => s.Id,
+                s => new Screenshot
                 {
-                    var s = game.Screenshots!.Values.First(x => x.Id == id);
-
-                    return new Screenshot
-                    {
-                        Id = id,
-                        ImageId = s.ImageId ?? ""
-                    };
+                    Id = s.Id!.Value,
+                    ImageId = s.ImageId ?? ""
                 },
-                context.Screenshots
+                entity => entity.Id,
+                context.Screenshots,
+                cancellationToken
             );
         }
 
         // These always run so shared entities stay updated
         dbGame.Collections = await GetOrCreateIGDBEntities(
-            game.Collections?.Values.Where(c => c.Id != null).Select(c => c.Id!.Value) ?? [],
-            id =>
+            game.Collections?.Values,
+            c => c.Id,
+            c => new Collection
             {
-                var c = game.Collections!.Values.First(x => x.Id == id);
-
-                return new Collection
-                {
-                    Id = id,
-                    Name = c.Name ?? "",
-                    UpdatedAt = c.UpdatedAt ?? DateTimeOffset.MinValue
-                };
+                Id = c.Id!.Value,
+                Name = c.Name ?? "",
+                UpdatedAt = c.UpdatedAt ?? DateTimeOffset.MinValue
             },
-            context.Collections
+            entity => entity.Id,
+            context.Collections,
+            cancellationToken
         );
 
         dbGame.Franchises = await GetOrCreateIGDBEntities(
-            game.Franchises?.Values.Where(f => f.Id != null).Select(f => f.Id!.Value) ?? [],
-            id =>
+            game.Franchises?.Values,
+            f => f.Id,
+            f => new Franchise
             {
-                var f = game.Franchises!.Values.First(x => x.Id == id);
-
-                return new Franchise
-                {
-                    Id = id,
-                    Name = f.Name ?? "",
-                    UpdatedAt = f.UpdatedAt ?? DateTimeOffset.MinValue
-                };
+                Id = f.Id!.Value,
+                Name = f.Name ?? "",
+                UpdatedAt = f.UpdatedAt ?? DateTimeOffset.MinValue
             },
-            context.Franchises
+            entity => entity.Id,
+            context.Franchises,
+            cancellationToken
         );
 
         dbGame.GameEngines = await GetOrCreateIGDBEntities(
-            game.GameEngines?.Values.Where(e => e.Id != null).Select(e => e.Id!.Value) ?? [],
-            id =>
+            game.GameEngines?.Values,
+            e => e.Id,
+            e => new GameEngine
             {
-                var e = game.GameEngines!.Values.First(x => x.Id == id);
-
-                return new GameEngine
-                {
-                    Id = id,
-                    Name = e.Name ?? "",
-                    LogoImageId = e.Logo?.Value?.ImageId,
-                    UpdatedAt = e.UpdatedAt ?? DateTimeOffset.MinValue
-                };
+                Id = e.Id!.Value,
+                Name = e.Name ?? "",
+                LogoImageId = e.Logo?.Value?.ImageId,
+                UpdatedAt = e.UpdatedAt ?? DateTimeOffset.MinValue
             },
-            context.GameEngines
+            entity => entity.Id,
+            context.GameEngines,
+            cancellationToken
         );
 
         dbGame.GameModes = await GetOrCreateIGDBEntities(
-            game.GameModes?.Values.Where(m => m.Id != null).Select(m => m.Id!.Value) ?? [],
-            id =>
+            game.GameModes?.Values,
+            m => m.Id,
+            m => new GameMode
             {
-                var m = game.GameModes!.Values.First(x => x.Id == id);
-
-                return new GameMode
-                {
-                    Id = id,
-                    Name = m.Name ?? "",
-                    UpdatedAt = m.UpdatedAt ?? DateTimeOffset.MinValue
-                };
+                Id = m.Id!.Value,
+                Name = m.Name ?? "",
+                UpdatedAt = m.UpdatedAt ?? DateTimeOffset.MinValue
             },
-            context.GameModes
+            entity => entity.Id,
+            context.GameModes,
+            cancellationToken
         );
 
         dbGame.Genres = await GetOrCreateIGDBEntities(
-            game.Genres?.Values.Where(g => g.Id != null).Select(g => g.Id!.Value) ?? [],
-            id =>
+            game.Genres?.Values,
+            g => g.Id,
+            g => new Genre
             {
-                var g = game.Genres!.Values.First(x => x.Id == id);
-
-                return new Genre
-                {
-                    Id = id,
-                    Name = g.Name ?? "",
-                    UpdatedAt = g.UpdatedAt ?? DateTimeOffset.MinValue
-                };
+                Id = g.Id!.Value,
+                Name = g.Name ?? "",
+                UpdatedAt = g.UpdatedAt ?? DateTimeOffset.MinValue
             },
-            context.Genres
+            entity => entity.Id,
+            context.Genres,
+            cancellationToken
         );
 
         dbGame.PlayerPerspectives = await GetOrCreateIGDBEntities(
-            game.PlayerPerspectives?.Values.Where(p => p.Id != null).Select(p => p.Id!.Value) ?? [],
-            id =>
+            game.PlayerPerspectives?.Values,
+            p => p.Id,
+            p => new PlayerPerspective
             {
-                var p = game.PlayerPerspectives!.Values.First(x => x.Id == id);
-
-                return new PlayerPerspective
-                {
-                    Id = id,
-                    Name = p.Name ?? "",
-                    UpdatedAt = p.UpdatedAt ?? DateTimeOffset.MinValue
-                };
+                Id = p.Id!.Value,
+                Name = p.Name ?? "",
+                UpdatedAt = p.UpdatedAt ?? DateTimeOffset.MinValue
             },
-            context.PlayerPerspectives
+            entity => entity.Id,
+            context.PlayerPerspectives,
+            cancellationToken
         );
 
         dbGame.Themes = await GetOrCreateIGDBEntities(
-            game.Themes?.Values.Where(t => t.Id != null).Select(t => t.Id!.Value) ?? [],
-            id =>
+            game.Themes?.Values,
+            t => t.Id,
+            t => new Theme
             {
-                var t = game.Themes!.Values.First(x => x.Id == id);
-
-                return new Theme
-                {
-                    Id = id,
-                    Name = t.Name ?? "",
-                    UpdatedAt = t.UpdatedAt ?? DateTimeOffset.MinValue
-                };
+                Id = t.Id!.Value,
+                Name = t.Name ?? "",
+                UpdatedAt = t.UpdatedAt ?? DateTimeOffset.MinValue
             },
-            context.Themes
+            entity => entity.Id,
+            context.Themes,
+            cancellationToken
         );
 
         if (game.GameType?.Value != null)
@@ -285,15 +357,16 @@ public class DatabaseService(MyGamingMapContext context)
                 existing =>
                 {
                     existing.Name = game.GameType.Value.Type ?? "";
-                }
+                },
+                cancellationToken
             );
         }
 
-        await UpdateInvolvedCompanies(dbGame, game);
+        await UpdateInvolvedCompanies(dbGame, game, cancellationToken);
 
         try
         {
-            await context.SaveChangesAsync();
+            await context.SaveChangesAsync(cancellationToken);
         }
         catch (DbUpdateConcurrencyException ex)
         {
@@ -313,7 +386,7 @@ public class DatabaseService(MyGamingMapContext context)
                     );
                 }
 
-                var databaseValues = await entry.GetDatabaseValuesAsync();
+                var databaseValues = await entry.GetDatabaseValuesAsync(cancellationToken);
 
                 if (databaseValues == null)
                 {
@@ -337,101 +410,208 @@ public class DatabaseService(MyGamingMapContext context)
         }
     }
 
-    public async Task SaveGameMapping(PlayerGame playerGame, long igdbId)
+    public async Task SaveGameMappings(
+        IEnumerable<(PlayerGame PlayerGame, long IGDBId)> mappingEntries,
+        CancellationToken cancellationToken = default)
     {
-        var npCommunicationIds = playerGame.TrophyData?
-            .Where(t => t.NpCommunicationId != null)
-            .Select(t => t.NpCommunicationId)
-            .Distinct()
-            .ToList() ?? [];
+        var desiredMappings = new Dictionary<GameMappingKey, long>();
 
-        if (playerGame.ConceptId == null && npCommunicationIds.Count == 0) return;
-
-        // If no NP Communication IDs exist, save ConceptId only
-        if (npCommunicationIds.Count == 0)
+        foreach (var (playerGame, igdbId) in mappingEntries)
         {
-            bool exists = await context.GameMappings.AnyAsync(m =>
-                m.ConceptId == playerGame.ConceptId &&
-                m.NpCommunicationId == null);
+            cancellationToken.ThrowIfCancellationRequested();
+            var npCommunicationIds = playerGame.TrophyData?
+                .Where(t => t.NpCommunicationId != null)
+                .Select(t => t.NpCommunicationId!)
+                .Distinct(StringComparer.Ordinal)
+                .ToList() ?? [];
 
-            if (!exists)
+            if (playerGame.ConceptId == null && npCommunicationIds.Count == 0)
+                continue;
+
+            if (npCommunicationIds.Count == 0)
             {
-                context.GameMappings.Add(new GameMapping
-                {
-                    IGDBId = igdbId,
-                    ConceptId = playerGame.ConceptId,
-                    NpCommunicationId = null
-                });
+                desiredMappings.TryAdd(
+                    new GameMappingKey(playerGame.ConceptId, null),
+                    igdbId);
+                continue;
             }
-        }
-        else
-        {
-            // Save a row for each NP Communication ID
+
             foreach (var npCommunicationId in npCommunicationIds)
             {
-                bool exists = await context.GameMappings.AnyAsync(m =>
-                    m.ConceptId == playerGame.ConceptId &&
-                    m.NpCommunicationId == npCommunicationId);
-
-                if (!exists)
-                {
-                    context.GameMappings.Add(new GameMapping
-                    {
-                        IGDBId = igdbId,
-                        ConceptId = playerGame.ConceptId,
-                        NpCommunicationId = npCommunicationId
-                    });
-                }
+                desiredMappings.TryAdd(
+                    new GameMappingKey(playerGame.ConceptId, npCommunicationId),
+                    igdbId);
             }
         }
 
-        await context.SaveChangesAsync();
+        if (desiredMappings.Count == 0)
+            return;
+
+        var conceptIds = desiredMappings.Keys
+            .Where(key => key.ConceptId.HasValue)
+            .Select(key => key.ConceptId!.Value)
+            .Distinct()
+            .ToList();
+
+        var communicationIds = desiredMappings.Keys
+            .Where(key => key.NpCommunicationId != null)
+            .Select(key => key.NpCommunicationId!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        // Fetch all potentially existing composite keys in one query. The
+        // in-memory HashSet then removes any rows that only share one part.
+        var existingRows = await context.GameMappings
+            .AsNoTracking()
+            .Where(mapping =>
+                (mapping.ConceptId.HasValue && conceptIds.Contains(mapping.ConceptId.Value)) ||
+                (mapping.NpCommunicationId != null && communicationIds.Contains(mapping.NpCommunicationId)))
+            .Select(mapping => new
+            {
+                mapping.ConceptId,
+                mapping.NpCommunicationId
+            })
+            .ToListAsync(cancellationToken);
+
+        var existingMappings = existingRows
+            .Select(mapping => new GameMappingKey(
+                mapping.ConceptId,
+                mapping.NpCommunicationId))
+            .ToHashSet();
+        var added = false;
+
+        foreach (var (key, igdbId) in desiredMappings)
+        {
+            if (!existingMappings.Add(key))
+                continue;
+
+            context.GameMappings.Add(new GameMapping
+            {
+                IGDBId = igdbId,
+                ConceptId = key.ConceptId,
+                NpCommunicationId = key.NpCommunicationId
+            });
+
+            added = true;
+        }
+
+        if (added)
+            await context.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task SaveFailedLookup(PlayerGame playerGame)
+    public async Task SaveFailedLookups(
+        IEnumerable<PlayerGame> playerGames,
+        CancellationToken cancellationToken = default)
     {
-        var existing = await context.FailedLookups
-            .FirstOrDefaultAsync(f =>
-                f.Name == playerGame.Name &&
-                f.Platform == playerGame.Platform);
+        var attemptCounts = new Dictionary<FailedLookupKey, int>();
 
-        if (existing != null)
+        foreach (var playerGame in playerGames)
         {
-            existing.AttemptCount++;
-            existing.DateAdded = DateTimeOffset.UtcNow;
+            cancellationToken.ThrowIfCancellationRequested();
+            var key = new FailedLookupKey(playerGame.Name, playerGame.Platform);
+            attemptCounts.TryGetValue(key, out var count);
+            attemptCounts[key] = count + 1;
         }
-        else
+
+        if (attemptCounts.Count == 0)
+            return;
+
+        var names = attemptCounts.Keys.Select(key => key.Name).Distinct().ToList();
+        var platforms = attemptCounts.Keys.Select(key => key.Platform).Distinct().ToList();
+
+        // The two IN filters deliberately fetch a small superset; exact
+        // (name, platform) matching is performed using the composite key.
+        var existingLookups = await context.FailedLookups
+            .Where(lookup => names.Contains(lookup.Name) && platforms.Contains(lookup.Platform))
+            .ToListAsync(cancellationToken);
+
+        var existingByKey = existingLookups.ToDictionary(
+            lookup => new FailedLookupKey(lookup.Name, lookup.Platform));
+        var now = DateTimeOffset.UtcNow;
+
+        foreach (var (key, attempts) in attemptCounts)
         {
+            if (existingByKey.TryGetValue(key, out var existing))
+            {
+                existing.AttemptCount += attempts;
+                existing.DateAdded = now;
+                continue;
+            }
+
             context.FailedLookups.Add(new FailedLookup
             {
-                Name = playerGame.Name,
-                Platform = playerGame.Platform,
-                AttemptCount = 1,
-                DateAdded = DateTimeOffset.UtcNow,
+                Name = key.Name,
+                Platform = key.Platform,
+                AttemptCount = attempts,
+                DateAdded = now
             });
         }
 
-        await context.SaveChangesAsync();
+        await context.SaveChangesAsync(cancellationToken);
     }
 
-    private static async Task<List<T>> GetOrCreateIGDBEntities<T>(IEnumerable<long> ids, Func<long, T> factory, DbSet<T> dbSet, Action<T, long>? update = null, Func<long, DateTimeOffset?>? updatedAtSelector = null)
-    where T : class
+    private readonly record struct GameMappingKey(
+        int? ConceptId,
+        string? NpCommunicationId);
+
+    private readonly record struct FailedLookupKey(
+        string Name,
+        string Platform);
+
+    private static async Task<List<TEntity>> GetOrCreateIGDBEntities<TSource, TEntity>(
+        IEnumerable<TSource>? sourceItems,
+        Func<TSource, long?> sourceIdSelector,
+        Func<TSource, TEntity> factory,
+        Func<TEntity, long> entityIdSelector,
+        DbSet<TEntity> dbSet,
+        CancellationToken cancellationToken)
+        where TEntity : class
     {
-        var entities = new List<T>();
+        // Keep the first source item for each ID, matching the previous
+        // First(...) behaviour while avoiding repeated scans of IGDB arrays.
+        var sourceById = new Dictionary<long, TSource>();
 
-        foreach (var id in ids)
+        foreach (var sourceItem in sourceItems ?? Enumerable.Empty<TSource>())
         {
-            var existing = await dbSet.FindAsync(id);
+            if (sourceIdSelector(sourceItem) is long id)
+                sourceById.TryAdd(id, sourceItem);
+        }
 
-            if (existing != null)
+        if (sourceById.Count == 0)
+            return [];
+
+        var existingById = dbSet.Local
+            .Where(entity => sourceById.ContainsKey(entityIdSelector(entity)))
+            .ToDictionary(entityIdSelector);
+
+        // FindAsync previously reused tracked entities without querying the
+        // database. Preserve that behaviour, and fetch only the IDs that are
+        // not already present in the change tracker.
+        var missingIds = sourceById.Keys
+            .Where(id => !existingById.ContainsKey(id))
+            .ToList();
+
+        if (missingIds.Count > 0)
+        {
+            var databaseEntities = await dbSet
+                .Where(entity => missingIds.Contains(EF.Property<long>(entity, "Id")))
+                .ToListAsync(cancellationToken);
+
+            foreach (var entity in databaseEntities)
+                existingById.TryAdd(entityIdSelector(entity), entity);
+        }
+
+        var entities = new List<TEntity>(sourceById.Count);
+
+        foreach (var (id, sourceItem) in sourceById)
+        {
+            if (existingById.TryGetValue(id, out var existing))
             {
-                update?.Invoke(existing, id);
-
                 entities.Add(existing);
                 continue;
             }
 
-            var entity = factory(id);
+            var entity = factory(sourceItem);
             dbSet.Add(entity);
             entities.Add(entity);
         }
@@ -439,10 +619,16 @@ public class DatabaseService(MyGamingMapContext context)
         return entities;
     }
 
-    private static async Task<T> GetOrCreateIGDBEntity<T>(long id, DateTimeOffset? updatedAt, Func<T> factory, DbSet<T> dbSet, Action<T>? update = null)
-    where T : class
+    private static async Task<T> GetOrCreateIGDBEntity<T>(
+        long id,
+        DateTimeOffset? updatedAt,
+        Func<T> factory,
+        DbSet<T> dbSet,
+        Action<T>? update,
+        CancellationToken cancellationToken)
+        where T : class
     {
-        var existing = await dbSet.FindAsync(id);
+        var existing = await dbSet.FindAsync(new object?[] { id }, cancellationToken);
 
         if (existing != null)
         {
@@ -467,7 +653,10 @@ public class DatabaseService(MyGamingMapContext context)
         return entity;
     }
 
-    private async Task UpdateInvolvedCompanies(Game dbGame, IGDB.Models.Game game)
+    private async Task UpdateInvolvedCompanies(
+        Game dbGame,
+        IGDB.Models.Game game,
+        CancellationToken cancellationToken)
     {
         var igdbCompanies = game.InvolvedCompanies?.Values;
 
@@ -478,144 +667,229 @@ public class DatabaseService(MyGamingMapContext context)
         }
 
         var relevantCompanies = igdbCompanies
-            .Where(ic =>
-                (ic.Developer ?? false) ||
-                (ic.Publisher ?? false))
-            .Where(ic =>
-                ic.Id != null &&
-                ic.Company?.Value?.Id != null)
+            .Where(company =>
+                (company.Developer ?? false) ||
+                (company.Publisher ?? false))
+            .Where(company =>
+                company.Id != null &&
+                company.Company?.Value?.Id != null)
             .ToList();
 
-        var igdbIds = relevantCompanies
-            .Select(ic => ic.Id!.Value)
+        var companyEntities = await GetOrCreateUpdatedIGDBEntities(
+            relevantCompanies.Select(company => company.Company!.Value),
+            company => company.Id,
+            company => company.UpdatedAt,
+            company => new Company
+            {
+                Id = company.Id!.Value,
+                Name = company.Name ?? "",
+                LogoImageId = company.Logo?.Value?.ImageId,
+                UpdatedAt = company.UpdatedAt ?? DateTimeOffset.MinValue
+            },
+            entity => entity.Id,
+            entity => entity.UpdatedAt,
+            (entity, source) =>
+            {
+                entity.Name = source.Name ?? "";
+                entity.LogoImageId = source.Logo?.Value?.ImageId;
+                entity.UpdatedAt = source.UpdatedAt!.Value;
+            },
+            context.Companies,
+            cancellationToken);
+
+        var relevantIds = relevantCompanies
+            .Select(company => company.Id!.Value)
             .ToHashSet();
 
-        // Remove relationships no longer present
-        foreach (var existing in dbGame.InvolvedCompanies.ToList())
+        var relationshipsById = dbGame.InvolvedCompanies
+            .ToDictionary(relationship => relationship.Id);
+
+        // Remove relationships no longer present in the IGDB response.
+        foreach (var relationship in relationshipsById.Values.ToList())
         {
-            if (!igdbIds.Contains(existing.Id))
-            {
-                dbGame.InvolvedCompanies.Remove(existing);
-            }
+            if (relevantIds.Contains(relationship.Id))
+                continue;
+
+            dbGame.InvolvedCompanies.Remove(relationship);
+            relationshipsById.Remove(relationship.Id);
         }
 
-        foreach (var ic in relevantCompanies)
+        foreach (var involvedCompany in relevantCompanies)
         {
-            var igdbCompany = ic.Company!.Value;
+            var involvedCompanyId = involvedCompany.Id!.Value;
+            var companyId = involvedCompany.Company!.Value.Id!.Value;
+            var company = companyEntities[companyId];
+            var developer = involvedCompany.Developer ?? false;
+            var publisher = involvedCompany.Publisher ?? false;
 
-            var company = await GetOrCreateIGDBEntity(
-                igdbCompany.Id!.Value,
-                igdbCompany.UpdatedAt,
-                () => new Company
-                {
-                    Id = igdbCompany.Id.Value,
-                    Name = igdbCompany.Name ?? "",
-                    LogoImageId = igdbCompany.Logo?.Value?.ImageId
-                },
-                context.Companies,
-                existing =>
-                {
-                    existing.Name = igdbCompany.Name ?? "";
-                    existing.LogoImageId = igdbCompany.Logo?.Value?.ImageId;
-                }
-            );
-
-            var existing = dbGame.InvolvedCompanies
-                .FirstOrDefault(x => x.Id == ic.Id!.Value);
-
-            if (existing == null)
-            {
-                var newInvolvedCompany = new InvolvedCompany
-                {
-                    Id = ic.Id!.Value,
-                    Game = dbGame,
-                    Company = company,
-                    Developer = ic.Developer ?? false,
-                    Publisher = ic.Publisher ?? false
-                };
-
-                context.InvolvedCompanies.Add(newInvolvedCompany);
-            }
-            else
+            if (relationshipsById.TryGetValue(involvedCompanyId, out var existing))
             {
                 existing.Company = company;
-                existing.Developer = ic.Developer ?? false;
-                existing.Publisher = ic.Publisher ?? false;
+                existing.Developer = developer;
+                existing.Publisher = publisher;
+                continue;
             }
+
+            var relationship = new InvolvedCompany
+            {
+                Id = involvedCompanyId,
+                Game = dbGame,
+                Company = company,
+                Developer = developer,
+                Publisher = publisher
+            };
+
+            context.InvolvedCompanies.Add(relationship);
+            relationshipsById.Add(involvedCompanyId, relationship);
         }
     }
 
-    private async Task<List<Models.Entities.ReleaseDate>> GetReleaseDates(IGDB.Models.Game game)
+    private async Task<List<Models.Entities.ReleaseDate>> GetReleaseDates(
+        IGDB.Models.Game game,
+        CancellationToken cancellationToken)
     {
-        if (game.ReleaseDates?.Values == null) return [];
+        if (game.ReleaseDates?.Values == null)
+            return [];
 
-        var releaseDates = new List<Models.Entities.ReleaseDate>();
+        var supportedReleaseDates = game.ReleaseDates.Values
+            .Select(releaseDate =>
+            {
+                var platformName = releaseDate.Platform?.Value?.Name;
+                return new
+                {
+                    ReleaseDate = releaseDate,
+                    Platform = platformName != null &&
+                        PlayStationPlatforms.TryGetValue(platformName, out var platform)
+                            ? platform
+                            : null
+                };
+            })
+            .Where(item => item.Platform != null)
+            .ToList();
 
-        foreach (var r in game.ReleaseDates.Values)
+        var regions = await GetOrCreateUpdatedIGDBEntities(
+            supportedReleaseDates
+                .Select(item => item.ReleaseDate.ReleaseRegion?.Value)
+                .Where(region => region?.Id != null)
+                .Select(region => region!),
+            region => region.Id,
+            region => region.UpdatedAt,
+            region => new Region
+            {
+                Id = region.Id!.Value,
+                Name = region.Region ?? "",
+                UpdatedAt = region.UpdatedAt ?? DateTimeOffset.MinValue
+            },
+            entity => entity.Id,
+            entity => entity.UpdatedAt,
+            (entity, source) =>
+            {
+                entity.Name = source.Region ?? "";
+                entity.UpdatedAt = source.UpdatedAt!.Value;
+            },
+            context.Regions,
+            cancellationToken);
+
+        return supportedReleaseDates
+            .Select(item =>
+            {
+                var igdbRegionId = item.ReleaseDate.ReleaseRegion?.Value?.Id;
+                var region = igdbRegionId.HasValue && regions.TryGetValue(igdbRegionId.Value, out var foundRegion)
+                    ? foundRegion
+                    : null;
+
+                return new Models.Entities.ReleaseDate
+                {
+                    Platform = item.Platform,
+                    Region = region,
+                    Date = item.ReleaseDate.Date.HasValue
+                        ? DateOnly.FromDateTime(item.ReleaseDate.Date.Value.Date)
+                        : null
+                };
+            })
+            .ToList();
+    }
+
+    private static async Task<Dictionary<long, TEntity>> GetOrCreateUpdatedIGDBEntities<TSource, TEntity>(
+        IEnumerable<TSource> sourceItems,
+        Func<TSource, long?> sourceIdSelector,
+        Func<TSource, DateTimeOffset?> sourceUpdatedAtSelector,
+        Func<TSource, TEntity> factory,
+        Func<TEntity, long> entityIdSelector,
+        Func<TEntity, DateTimeOffset> entityUpdatedAtSelector,
+        Action<TEntity, TSource> update,
+        DbSet<TEntity> dbSet,
+        CancellationToken cancellationToken)
+        where TEntity : class
+    {
+        // Keep the latest source representation for each ID, just as the old
+        // sequential FindAsync path would leave the entity at its newest version.
+        var sourceById = new Dictionary<long, TSource>();
+
+        foreach (var source in sourceItems)
         {
-            var platformName = r.Platform?.Value?.Name;
+            if (sourceIdSelector(source) is not long id)
+                continue;
 
-            if (platformName == null || !PlayStationPlatforms.TryGetValue(platformName, out var platform)) continue;
-
-            Region? region = null;
-
-            var igdbRegion = r.ReleaseRegion?.Value;
-
-            if (igdbRegion?.Id != null)
+            if (!sourceById.TryGetValue(id, out var previous))
             {
-                region = await GetOrCreateIGDBEntity(
-                    igdbRegion.Id.Value,
-                    igdbRegion.UpdatedAt,
-                    () => new Region
-                    {
-                        Id = igdbRegion.Id.Value,
-                        Name = igdbRegion.Region ?? "",
-                        UpdatedAt = igdbRegion.UpdatedAt?.ToUniversalTime() ?? DateTimeOffset.MinValue
-                    },
-                    context.Regions,
-                    existing =>
-                    {
-                        existing.Name = igdbRegion.Region ?? "";
-                    }
-                );
+                sourceById.Add(id, source);
+                continue;
             }
 
-            releaseDates.Add(new Models.Entities.ReleaseDate
+            var previousUpdatedAt = sourceUpdatedAtSelector(previous);
+            var currentUpdatedAt = sourceUpdatedAtSelector(source);
+
+            if (currentUpdatedAt.HasValue &&
+                (!previousUpdatedAt.HasValue || currentUpdatedAt.Value > previousUpdatedAt.Value))
             {
-                Platform = platform,
-                Region = region,
-                Date = r.Date.HasValue ? DateOnly.FromDateTime(r.Date.Value.Date) : null
-            });
+                sourceById[id] = source;
+            }
         }
 
-        return releaseDates;
+        if (sourceById.Count == 0)
+            return [];
+
+        var entitiesById = dbSet.Local
+            .Where(entity => sourceById.ContainsKey(entityIdSelector(entity)))
+            .ToDictionary(entityIdSelector);
+
+        var missingIds = sourceById.Keys
+            .Where(id => !entitiesById.ContainsKey(id))
+            .ToList();
+
+        if (missingIds.Count > 0)
+        {
+            var databaseEntities = await dbSet
+                .Where(entity => missingIds.Contains(EF.Property<long>(entity, "Id")))
+                .ToListAsync(cancellationToken);
+
+            foreach (var entity in databaseEntities)
+                entitiesById.TryAdd(entityIdSelector(entity), entity);
+        }
+
+        foreach (var (id, source) in sourceById)
+        {
+            if (entitiesById.TryGetValue(id, out var existing))
+            {
+                var sourceUpdatedAt = sourceUpdatedAtSelector(source);
+
+                if (sourceUpdatedAt.HasValue &&
+                    entityUpdatedAtSelector(existing) < sourceUpdatedAt.Value)
+                {
+                    update(existing, source);
+                }
+
+                continue;
+            }
+
+            var entity = factory(source);
+            dbSet.Add(entity);
+            entitiesById.Add(id, entity);
+        }
+
+        return entitiesById;
     }
 
-    public async Task<List<string>> GetUnexploredGenres(IEnumerable<EnrichedPlayerGame> playerGames)
-    {
-        var playerGenres = playerGames
-            .SelectMany(g => g.IGDBGame?.Genres ?? [])
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        return await context.Genres
-            .AsNoTracking()
-            .Where(g => !playerGenres.Contains(g.Name) && g.Name != "Pinball")
-            .OrderBy(g => g.Name)
-            .Select(g => g.Name)
-            .ToListAsync();
-    }
-
-    public async Task<List<string>> GetUnexploredThemes(IEnumerable<EnrichedPlayerGame> playerGames)
-    {
-        var playerThemes = playerGames
-            .SelectMany(g => g.IGDBGame?.Themes ?? [])
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        return await context.Themes
-            .AsNoTracking()
-            .Where(t => !playerThemes.Contains(t.Name) && t.Name != "Erotic")
-            .OrderBy(t => t.Name)
-            .Select(t => t.Name)
-            .ToListAsync();
-    }
 }

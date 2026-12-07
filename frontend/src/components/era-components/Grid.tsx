@@ -15,55 +15,76 @@ export type GridEntry = {
 export type GridProps = {
     entries: GridEntry[]
     isActive?: boolean
+    isCompleted?: boolean
+    onComplete?: () => void
     color?: string
 }
 
 const PAGE_SIZE = 48
 
-export function Grid({ entries, isActive = true, color = "brand.yellow" }: GridProps) {
+export function Grid({
+    entries,
+    isActive = true,
+    isCompleted = false,
+    onComplete,
+    color = "brand.yellow"
+}: GridProps) {
     const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
+    const [dealt, setDealt] = useState<Set<number>>(new Set())
 
-    const [dealt, setDealt] = useState<Set<number>>(() => new Set())
-    const dealtRef = useRef(dealt)
-    dealtRef.current = dealt
+    const previousActive = useRef(false)
 
-// Reset when the list itself changes.
+    // Complete the component when it becomes active.
+    useEffect(() => {
+        if (isActive && !isCompleted && entries?.length) {
+            onComplete?.()
+        }
+    }, [isActive, isCompleted, entries?.length, onComplete])
+
+    // Reset the first page animation every time the component becomes active.
+    useEffect(() => {
+        const becameActive = isActive && !previousActive.current
+        previousActive.current = isActive
+
+        if (becameActive) {
+            setVisibleCount(PAGE_SIZE)
+            setDealt(new Set())
+        }
+    }, [isActive])
+
+    // Reset when the list itself changes.
     useEffect(() => {
         setVisibleCount(PAGE_SIZE)
         setDealt(new Set())
-        dealtRef.current = new Set()
     }, [entries])
 
-    // Schedule timers for undelt indices in [0, target).
+    // Animate cards that haven't been dealt yet.
     useEffect(() => {
         if (!isActive) return
 
         const target = Math.min(visibleCount, entries.length)
-        const already = dealtRef.current
-        const toDeal: number[] = []
-        for (let i = 0; i < target; i++) {
-            if (!already.has(i)) toDeal.push(i)
-        }
+
+        const toDeal = Array.from(
+            { length: target },
+            (_, index) => index
+        ).filter(index => !dealt.has(index))
+
         if (toDeal.length === 0) return
 
-        const timers: ReturnType<typeof setTimeout>[] = []
-        toDeal.forEach((index, order) => {
-            const delay = order * 10
-            timers.push(
-                setTimeout(() => {
-                    setDealt(prev => {
-                        if (prev.has(index)) return prev
-                        const next = new Set(prev)
-                        next.add(index)
-                        return next
-                    })
-                }, delay)
-            )
-        })
+        const timers = toDeal.map((index, order) =>
+            setTimeout(() => {
+                setDealt(prev => {
+                    if (prev.has(index)) return prev
+
+                    const next = new Set(prev)
+                    next.add(index)
+                    return next
+                })
+            }, order * 10)
+        )
 
         return () => timers.forEach(clearTimeout)
-    }, [isActive, entries, visibleCount])
-
+    }, [isActive, entries, visibleCount, dealt])
 
     if (!entries || entries.length === 0) {
         return <Box color="gray.500">No games to display.</Box>

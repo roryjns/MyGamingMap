@@ -3,7 +3,7 @@ namespace MyGamingMap.API.Services.EraComponents.Rules;
 using MyGamingMap.API.Models.DTOs;
 
 public abstract class CardinalityRule<T> : IEraComponentRule
-    where T : CategoryAnalytic
+    where T : MapCategoryAnalytic
 {
     protected abstract string EntityKey { get; }
 

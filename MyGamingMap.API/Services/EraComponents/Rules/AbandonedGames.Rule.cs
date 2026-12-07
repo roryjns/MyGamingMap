@@ -74,18 +74,18 @@ public sealed class AbandonedGamesRule : IEraComponentRule
     private static double AbandonDepth(AbandonedGame a)
     {
         var timeScore = Math.Clamp(
-            (a.DaysSinceLastPlayed - PSNAnalyticsService.MinimumDaysSincePlayedForAbandoned)
-                / (730.0 - PSNAnalyticsService.MinimumDaysSincePlayedForAbandoned),
+            (a.DaysSinceLastPlayed - MapPlayerAnalyticsService.MinimumDaysSincePlayedForAbandoned)
+                / (730.0 - MapPlayerAnalyticsService.MinimumDaysSincePlayedForAbandoned),
             0, 1);
 
         var progressScore = Math.Clamp(
-            1 - a.TrophyProgress / PSNAnalyticsService.MaximumTrophyProgressForAbandoned,
+            1 - a.TrophyProgress / MapPlayerAnalyticsService.MaximumTrophyProgressForAbandoned,
             0, 1);
 
         var hours = a.Game.PlayerGame.PlayHours ?? 0;
         var hoursScore = Math.Clamp(
-    (hours - PSNAnalyticsService.MinimumHoursPlayedForAbandoned)
-        / (PSNAnalyticsService.MaximumHoursPlayedForAbandoned - PSNAnalyticsService.MinimumHoursPlayedForAbandoned),
+    (hours - MapPlayerAnalyticsService.MinimumHoursPlayedForAbandoned)
+        / (MapPlayerAnalyticsService.MaximumHoursPlayedForAbandoned - MapPlayerAnalyticsService.MinimumHoursPlayedForAbandoned),
     0, 1);
 
         return (timeScore + progressScore + hoursScore) / 3;
@@ -137,19 +137,19 @@ public sealed class AbandonedGamesRule : IEraComponentRule
             if (g.PlayerGame.TrophyData is not { Count: > 0 }) continue;
 
             var daysSince = (DateTime.UtcNow - g.PlayerGame.LastPlayed.Value).Days;
-            if (daysSince < PSNAnalyticsService.MinimumDaysSincePlayedForAbandoned) continue;
+            if (daysSince < MapPlayerAnalyticsService.MinimumDaysSincePlayedForAbandoned) continue;
 
             var hours = g.PlayerGame.PlayHours ?? 0;
             var progress = MaxTrophyProgress(g);
             if (progress <= 0) continue;
 
             var tooPlayed =
-                hours > PSNAnalyticsService.MaximumHoursPlayedForAbandoned
-                && hours <= PSNAnalyticsService.MaximumHoursPlayedForAbandoned + QuizNearMissHoursMargin;
+                hours > MapPlayerAnalyticsService.MaximumHoursPlayedForAbandoned
+                && hours <= MapPlayerAnalyticsService.MaximumHoursPlayedForAbandoned + QuizNearMissHoursMargin;
 
             var tooComplete =
-                progress > PSNAnalyticsService.MaximumTrophyProgressForAbandoned
-                && progress <= PSNAnalyticsService.MaximumTrophyProgressForAbandoned + QuizNearMissProgressMargin;
+                progress > MapPlayerAnalyticsService.MaximumTrophyProgressForAbandoned
+                && progress <= MapPlayerAnalyticsService.MaximumTrophyProgressForAbandoned + QuizNearMissProgressMargin;
 
             if (tooPlayed || tooComplete)
                 yield return g;
@@ -161,8 +161,8 @@ public sealed class AbandonedGamesRule : IEraComponentRule
         var hours = g.PlayerGame.PlayHours ?? 0;
         var progress = MaxTrophyProgress(g);
 
-        var hoursOver = Math.Max(0, hours - PSNAnalyticsService.MinimumHoursPlayedForAbandoned);
-        var progressOver = Math.Max(0, progress - PSNAnalyticsService.MaximumTrophyProgressForAbandoned);
+        var hoursOver = Math.Max(0, hours - MapPlayerAnalyticsService.MinimumHoursPlayedForAbandoned);
+        var progressOver = Math.Max(0, progress - MapPlayerAnalyticsService.MaximumTrophyProgressForAbandoned);
 
         var hoursDev = Math.Min(hoursOver / 20.0, 1);
         var progressDev = Math.Min(progressOver / 30.0, 1);

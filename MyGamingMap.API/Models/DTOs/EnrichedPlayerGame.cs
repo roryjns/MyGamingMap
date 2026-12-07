@@ -1,12 +1,11 @@
 namespace MyGamingMap.API.Models.DTOs;
 
-// The player's PSN data paired with IGDB data
-// Passed to the analytics service for processing
-public class EnrichedPlayerGame
+/// <summary>PSN gameplay data with optional matching IGDB metadata.</summary>
+public sealed class EnrichedPlayerGame
 {
     public PlayerGame PlayerGame { get; set; } = null!;
 
-    public IGDBGame? IGDBGame { get; set; } = null!;
+    public IGDBGame? IGDBGame { get; set; }
 }
 
 public static class EnrichedGameHelper

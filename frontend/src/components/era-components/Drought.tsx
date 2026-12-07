@@ -13,24 +13,38 @@ type DroughtProps = {
     entries: DroughtEntry[]
     durationLabel: string
     isActive: boolean
+    isCompleted: boolean
+    onComplete: () => void
     color?: string
 }
 
-export function Drought({ entries, durationLabel, isActive, color = "brand.yellow" }: DroughtProps) {
+export function Drought({
+    entries,
+    durationLabel,
+    isActive,
+    isCompleted,
+    onComplete,
+    color = "brand.yellow"
+}: DroughtProps) {
     const isMobile = useBreakpointValue({ base: true, md: false }) ?? false
     const [revealedCount, setRevealedCount] = useState(0)
 
+    const displayedRevealedCount = isCompleted ? 2 : revealedCount
+
     useEffect(() => {
-        if (!isActive) setRevealedCount(0)
-    }, [isActive])
+        if (!isActive && !isCompleted) {
+            setRevealedCount(0)
+        }
+    }, [isActive, isCompleted])
 
     if (!entries || entries.length < 2) {
         return <Text color="gray.500">Not enough data to display.</Text>
     }
 
     const [before, after] = entries
-    const lineProgress = revealedCount >= 1 ? 1 : 0
-    const captionVisible = revealedCount >= 2
+
+    const lineProgress = displayedRevealedCount >= 1 ? 1 : 0
+    const captionVisible = displayedRevealedCount >= 2
 
     const caption = (
         <Box
@@ -59,10 +73,10 @@ export function Drought({ entries, durationLabel, isActive, color = "brand.yello
             color={color}
             isDealt={isActive}
             isActive={isActive}
-            isRevealed={revealedCount >= 1}
-            canReveal={revealedCount === 0}
+            isRevealed={displayedRevealedCount >= 1}
+            canReveal={displayedRevealedCount === 0 && !isCompleted}
             onClick={() => {
-                if (revealedCount === 0) setRevealedCount(1)
+                if (displayedRevealedCount === 0) setRevealedCount(1)
             }}
         />
     )
@@ -76,10 +90,13 @@ export function Drought({ entries, durationLabel, isActive, color = "brand.yello
             color={color}
             isDealt={isActive}
             isActive={isActive}
-            isRevealed={revealedCount >= 2}
-            canReveal={revealedCount === 1}
+            isRevealed={displayedRevealedCount >= 2}
+            canReveal={displayedRevealedCount === 1 && !isCompleted}
             onClick={() => {
-                if (revealedCount === 1) setRevealedCount(2)
+                if (displayedRevealedCount === 1) {
+                    setRevealedCount(2)
+                    onComplete()
+                }
             }}
         />
     )
@@ -130,6 +147,10 @@ export function Drought({ entries, durationLabel, isActive, color = "brand.yello
                     mx={4}
                     minW={0}
                     gap={2}
+                    style={{
+                        opacity: isActive ? 1 : 0,
+                        transition: "opacity 0.5s ease-out",
+                    }}
                 >
                     {caption}
                     <Box

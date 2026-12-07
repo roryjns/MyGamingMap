@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using MyGamingMap.API.Services;
 using MyGamingMap.API.Exceptions;
+using MyGamingMap.API.Models.Requests;
 
 namespace MyGamingMap.API.Controllers;
 
@@ -20,7 +21,7 @@ public class PlayerController(PlayerService playerService, RateLimiter rateLimit
             HttpContext.Connection.RemoteIpAddress?.ToString()
             ?? "unknown";
 
-        if (!await rateLimiter.TryAcquireUsernameLockAsync(username))
+        if (!rateLimiter.TryAcquireUsernameLock(username))
         {
             return Conflict(new
             {
@@ -38,15 +39,7 @@ public class PlayerController(PlayerService playerService, RateLimiter rateLimit
                 });
             }
 
-            if (!rateLimiter.TryAcquireUsername(username))
-            {
-                return StatusCode(StatusCodes.Status429TooManyRequests, new
-                {
-                    message = "This user was recently processed. Please try again later."
-                });
-            }
-
-            return await Execute(() => playerService.GetAnalytics(username));
+            return await Execute(() => playerService.GetAnalytics(username, HttpContext.RequestAborted));
         }
         finally
         {
@@ -63,7 +56,7 @@ public class PlayerController(PlayerService playerService, RateLimiter rateLimit
             HttpContext.Connection.RemoteIpAddress?.ToString()
             ?? "unknown";
 
-        if (!await rateLimiter.TryAcquireUsernameLockAsync(username))
+        if (!rateLimiter.TryAcquireUsernameLock(username))
         {
             return Conflict(new
             {
@@ -78,14 +71,6 @@ public class PlayerController(PlayerService playerService, RateLimiter rateLimit
                 return StatusCode(StatusCodes.Status429TooManyRequests, new
                 {
                     message = "Too many requests sent recently. Please try again later."
-                });
-            }
-
-            if (!rateLimiter.TryAcquireUsername(username))
-            {
-                return StatusCode(StatusCodes.Status429TooManyRequests, new
-                {
-                    message = "This user was recently processed. Please try again later."
                 });
             }
 
@@ -107,21 +92,43 @@ public class PlayerController(PlayerService playerService, RateLimiter rateLimit
             return NotFound();
         }
 
-        await playerService.BenchmarkTest();
+        await playerService.BenchmarkTest(HttpContext.RequestAborted);
         return Ok();
     }
 
     [HttpPost("update-npsso")]
-    public async Task<IActionResult> RefreshNPSSO(string npsso)
+    public async Task<IActionResult> RefreshNPSSO([FromBody] UpdateNpssoRequest request)
     {
+        var clientKey =
+            HttpContext.Connection.RemoteIpAddress?.ToString()
+            ?? "unknown";
+
+        // NPSSO replacement performs external authentication requests and
+        // changes the application's shared PSN credentials. Apply the same
+        // per-client request limit as the other expensive API operations.
+        if (!rateLimiter.TryAcquireClient(clientKey))
+        {
+            return StatusCode(StatusCodes.Status429TooManyRequests, new
+            {
+                message = "Too many requests sent recently. Please try again later."
+            });
+        }
+
         try
         {
-            await playerService.RefreshNPSSO(npsso);
+            await playerService.UpdateNPSSO(
+                request.Npsso,
+                HttpContext.RequestAborted);
             return Ok();
         }
         catch (InvalidNpssoException ex)
         {
             return BadRequest(new { message = ex.Message });
+        }
+        catch (RateLimitExceededException ex)
+        {
+            return StatusCode(StatusCodes.Status429TooManyRequests,
+                new { message = ex.Message });
         }
     }
 

@@ -58,7 +58,7 @@ public sealed class TopReleaseYearsRule : IEraComponentRule
 
         return new BarChartComponent
         {
-            Title = "Your Top Release Years",
+            Title = "Release Year Breakdown",
             Description = Describe(ordered),
             Entries = [.. ordered
                 .Select(o => new ChartEntry
@@ -98,7 +98,7 @@ public sealed class TopReleaseYearsRule : IEraComponentRule
     private static string Describe(List<(string Label, int Value)> ordered)
     {
         var (Label, Value) = ordered.OrderByDescending(o => o.Value).First();
-        return $"Most of the games you played came out in {Label}.";
+        return $"Most of the games you played were released in {Label}.";
     }
 
     private void Log(EraAnalytics era, string decision) =>

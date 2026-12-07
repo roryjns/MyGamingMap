@@ -20,7 +20,7 @@ public abstract class CountdownRule : IEraComponentRule
 }
 
 public abstract class CountdownRule<T> : CountdownRule
-    where T : CategoryAnalytic
+    where T : MapCategoryAnalytic
 {
     protected abstract IReadOnlyList<T> Entities(EraAnalytics era);
     protected abstract EnrichedPlayerGame? RepresentativeGame(EraAnalytics era, T entity);

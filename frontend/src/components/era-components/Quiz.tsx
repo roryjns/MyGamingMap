@@ -1,4 +1,5 @@
-import { Box, Flex, SimpleGrid, Text, Image } from "@chakra-ui/react"
+
+import { Box, Flex, SimpleGrid, Text, Image, Button } from "@chakra-ui/react"
 import { useEffect, useState } from "react"
 import { FaCircleCheck, FaCircleXmark } from "react-icons/fa6"
 
@@ -13,40 +14,66 @@ type QuizProps = {
     correctIndex: number
     explanation?: string
     isActive: boolean
+    isCompleted: boolean
+    onComplete: () => void
+    savedSelectedIndex?: number
+    onSaveAnswer: (index: number) => void
     color?: string
 }
 
 const getIgdbImageUrl = (coverId: string) =>
     `https://images.igdb.com/igdb/image/upload/t_720p/${coverId}.jpg`
 
-export function Quiz({ options, correctIndex, explanation, isActive, color = "brand.yellow" }: QuizProps) {
-    const [selectedIndex, setSelectedIndex] = useState<number | null>(null)
-    const [dealtCount, setDealtCount] = useState(0)
+export function Quiz({
+    options,
+    correctIndex,
+    explanation,
+    isActive,
+    isCompleted,
+    onComplete,
+    savedSelectedIndex,
+    onSaveAnswer,
+    color = "brand.yellow",
+}: QuizProps) {
+    const [selectedIndex, setSelectedIndex] = useState<number | null>(
+        savedSelectedIndex ?? null
+    )
+
+    const [dealtCount, setDealtCount] = useState(
+        isCompleted ? options.length : 0
+    )
 
     useEffect(() => {
+        if (isCompleted) {
+            setDealtCount(options.length)
+            return
+        }
+
         if (!isActive) {
-            setSelectedIndex(null)
             setDealtCount(0)
             return
         }
 
         const initialDelay = 150
-        const subsequentDelay = 400   // faster than the callout's 400 — 4 options, not 4 cards
+        const subsequentDelay = 400
 
         const timers = options.map((_, index) => {
-            const delay = index === 0 ? initialDelay : initialDelay + (index * subsequentDelay)
-            return setTimeout(() => setDealtCount(prev => prev + 1), delay)
+            const delay = initialDelay + index * subsequentDelay
+
+            return setTimeout(() => {
+                setDealtCount(prev => prev + 1)
+            }, delay)
         })
 
         return () => timers.forEach(clearTimeout)
-    }, [isActive, options])
+    }, [isActive, isCompleted, options])
 
     if (!options || options.length === 0) {
         return <Text color="gray.500">No quiz available.</Text>
     }
 
-    const hasAnswered = selectedIndex !== null
-    const isCorrect = hasAnswered && selectedIndex === correctIndex
+    const hasAnswered = selectedIndex !== null || isCompleted
+    const isCorrect = selectedIndex === correctIndex
 
     const stateFor = (index: number) => {
         if (!hasAnswered) return "idle" as const
@@ -55,29 +82,58 @@ export function Quiz({ options, correctIndex, explanation, isActive, color = "br
         return "dimmed" as const
     }
 
+    const handleAnswer = (index: number) => {
+        if (!isActive || !isDealt(index) || hasAnswered) return
+
+        setSelectedIndex(index)
+        onSaveAnswer(index)
+        onComplete()
+    }
+
+    function isDealt(index: number) {
+        return index < dealtCount
+    }
+
     return (
         <Flex direction="column" align="center" w="100%" color={color}>
             <SimpleGrid columns={{ base: 2, md: 4 }} gap={4} w="100%" maxW="690px">
                 {options.map((option, index) => {
-                    const isDealt = index < dealtCount
+                    const dealt = isDealt(index)
                     const state = stateFor(index)
+
                     const borderColor =
                         state === "correct" ? "brand.green"
                             : state === "wrong" ? "brand.red"
                                 : "transparent"
+
                     const glow =
                         state === "correct" ? "0 0 16px 2px var(--chakra-colors-brand-green)"
                             : state === "wrong" ? "0 0 16px 2px var(--chakra-colors-brand-red)"
                                 : undefined
 
                     return (
-                        <Box
+                        <Button
                             key={`${option.label}-${index}`}
-                            as="button"
-                            onClick={() => { if (isDealt && !hasAnswered) setSelectedIndex(index) }}
-                            style={{ all: "unset" }}
+                            type="button"
+                            variant="ghost"
+                            w="100%"
+                            h="auto"
+                            minW="0"
+                            p={0}
+                            display="block"
+                            whiteSpace="normal"
+                            textAlign="initial"
+                            aria-label={option.label}
+                            aria-pressed={selectedIndex === index}
+                            disabled={!isActive || !dealt || hasAnswered}
+                            onClick={() => handleAnswer(index)}
                             title={option.label}
-                            pointerEvents={isDealt ? "auto" : "none"}
+                            _focusVisible={{
+                                outline: "3px solid",
+                                outlineColor: "blue.300",
+                                outlineOffset: "4px",
+                                borderRadius: "xl",
+                            }}
                         >
                             <Box
                                 position="relative"
@@ -89,19 +145,18 @@ export function Quiz({ options, correctIndex, explanation, isActive, color = "br
                                 borderColor={borderColor}
                                 boxShadow={glow}
                                 bg="#0b163d"
-                                cursor={hasAnswered || !isDealt ? "default" : "pointer"}
-
-                                opacity={isDealt ? (state === "dimmed" ? 0.35 : 1) : 0}
-                                transform={isDealt ? "translateY(0)" : "translateY(30px)"}
+                                cursor={hasAnswered || !dealt ? "default" : "pointer"}
+                                opacity={dealt ? (state === "dimmed" ? 0.35 : 1) : 0}
+                                transform={dealt ? "translateY(0)" : "translateY(30px)"}
                                 transition="opacity 0.25s ease-out, transform 0.25s ease-out, border-color 0.25s ease, box-shadow 0.25s ease"
-                                _hover={isDealt && !hasAnswered ? { transform: "translateY(-2px)" } : undefined}
+                                _hover={dealt && !hasAnswered ? { transform: "translateY(-2px)" } : undefined}
                             >
                                 {option.imageUrl ? (
                                     <Image
                                         src={option.imageUrl.startsWith("https")
                                             ? option.imageUrl
                                             : getIgdbImageUrl(option.imageUrl)}
-                                        alt={option.label}
+                                        alt=""
                                         w="100%"
                                         h="100%"
                                         objectFit="cover"
@@ -114,7 +169,7 @@ export function Quiz({ options, correctIndex, explanation, isActive, color = "br
                                     </Flex>
                                 )}
                             </Box>
-                        </Box>
+                        </Button>
                     )
                 })}
             </SimpleGrid>
@@ -128,7 +183,12 @@ export function Quiz({ options, correctIndex, explanation, isActive, color = "br
                 }}
             >
                 {hasAnswered && (
-                    <Flex direction="column" align="center" mt={5} color={isCorrect ? "brand.green" : "brand.red"}>
+                    <Flex
+                        direction="column"
+                        align="center"
+                        mt={5}
+                        color={isCorrect ? "brand.green" : "brand.red"}
+                    >
                         <Flex align="center" gap={2}>
                             {isCorrect ? <FaCircleCheck size={18} /> : <FaCircleXmark size={18} />}
                             <Text fontSize="lg" fontWeight="bold">
@@ -139,6 +199,7 @@ export function Quiz({ options, correctIndex, explanation, isActive, color = "br
                                         : "Incorrect!"}
                             </Text>
                         </Flex>
+
                         {explanation && (
                             <Text fontSize="lg" fontWeight="medium" textAlign="center" color="fg.muted">
                                 {explanation}

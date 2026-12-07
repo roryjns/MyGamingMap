@@ -29,7 +29,7 @@ public sealed class TopDevelopersRule : CardinalityRule<CompanyAnalytic>
             new Stat
             {
                 Value = Math.Floor(d.HoursPlayed),
-                Unit = "hours"
+                Unit = Math.Floor(d.HoursPlayed) > 1 ? "hours" : "hour"
             },
             new Stat
             {

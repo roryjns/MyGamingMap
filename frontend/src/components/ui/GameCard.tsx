@@ -1,4 +1,4 @@
-import { Box, Flex, Text, Image } from "@chakra-ui/react"
+import { Box, Button, Flex, Text, Image } from "@chakra-ui/react"
 import { useState, useEffect } from "react"
 import { FaClock, FaPlay, FaCalendarDays, FaTrophy } from "react-icons/fa6"
 import { IoGameController } from "react-icons/io5";
@@ -29,12 +29,17 @@ export type GameCardProps = {
 
 function getStatIcon(unit: string) {
     const u = unit.toLowerCase()
-    if (u.includes("hours")) return <FaClock />
-    if (u.includes("sessions")) return <FaPlay />
-    if (u.includes("day run")) return <MdTimeline />
-    if (u.includes("game")) return <IoGameController />
-    if (u.includes("complete")) return <FaTrophy />
-    if (u.includes("day") || u.includes("played") || u.includes("release")) return <FaCalendarDays />
+    const iconStyle = {
+        width: "13px",
+        height: "13px",
+    }
+
+    if (u.includes("hour")) return <FaClock style={iconStyle} />
+    if (u.includes("sessions")) return <FaPlay style={iconStyle} />
+    if (u.includes("day run")) return <MdTimeline style={iconStyle} />
+    if (u.includes("game")) return <IoGameController style={iconStyle} />
+    if (u.includes("complete") || u.includes("platinum")) return <FaTrophy style={iconStyle} />
+    if (u.includes("day") || u.includes("release")) return <FaCalendarDays style={iconStyle} />
 }
 
 export function GameCard({
@@ -53,16 +58,12 @@ export function GameCard({
     canReveal = true
 }: GameCardProps) {
     const [imageError, setImageError] = useState(false)
-    const [isFlipped, setIsFlipped] = useState(isRevealed)
+    const [manuallyFlipped, setManuallyFlipped] = useState(false)
 
-    // Sync internal flip state with parent
-    useEffect(() => {
-        setIsFlipped(isRevealed)
-    }, [isRevealed])
+    const isFlipped = isRevealed || (isActive && manuallyFlipped)
 
-    // Reset flip if the slide becomes inactive
     useEffect(() => {
-        if (!isActive) setIsFlipped(false)
+        setManuallyFlipped(false)
     }, [isActive])
 
     const imageSrc = imageUrl
@@ -76,27 +77,40 @@ export function GameCard({
     }
 
     const handleCardClick = () => {
-        if (isDealt && !isFlipped && canReveal) {
-            setIsFlipped(true)
-        }
-        if (onClick && isDealt) {
-            onClick()
-        }
+        if (!isDealt || isFlipped || !canReveal) return
+
+        setManuallyFlipped(true)
+        onClick?.()
     }
 
     return (
-        <Box
+        <Button
+            type="button"
+            variant="ghost"
             w="130px"
             h="273px"
+            minW="130px"
+            p={0}
+            display="block"
+            flexShrink={0}
             className={className}
             style={{ perspective: "1000px" }}
             onClick={handleCardClick}
-            // The deal animation relies on isDealt
+            disabled={!isDealt || isFlipped || !canReveal}
+            aria-label={`Reveal ${label}`}
+            _focusVisible={{
+                outline: "3px solid",
+                outlineColor: "blue.300",
+                outlineOffset: "4px",
+                borderRadius: "xl",
+            }}
             opacity={isDealt ? 1 : 0}
             transform={isDealt ? "translateY(0)" : "translateY(30px)"}
             transition="opacity 0.15s ease-out, transform 0.15s ease-out"
             cursor={isDealt && !isFlipped && canReveal ? "pointer" : "default"}
-            _hover={isDealt && !isFlipped && canReveal ? { transform: "translateY(-5px)" } : undefined}
+            _hover={isDealt && !isFlipped && canReveal ? {
+                transform: "translateY(-5px)",
+            } : undefined}
         >
             <Box
                 w="100%"
@@ -180,11 +194,19 @@ export function GameCard({
                         )}
 
                         {/* Image Area */}
-                        <Box w="100%" h="173px" position="relative" bg="black">
+                        <Box
+                            w="100%"
+                            h="173px"
+                            position="relative"
+                            bg="black"
+                            overflow="hidden"
+                            flexShrink={0}
+                        >
                             {imageSrc && !imageError && (
                                 <Image
                                     src={imageSrc}
                                     alt={label}
+                                    display="block"
                                     w="100%"
                                     h="100%"
                                     objectFit="cover"
@@ -194,7 +216,7 @@ export function GameCard({
 
                             {/* Platform Badges */}
                             {platforms && platforms.length > 0 && (
-                                <Flex position="absolute" right={1} bottom={0.5} gap={2} zIndex={2} justify="space-between">
+                                <Flex position="absolute" right={1} bottom={0.5} gap={1.5} zIndex={2} justify="space-between">
                                     {platforms.map((platform, i) => {
                                         const logo = getPlatformLogo(platform)
                                         if (!logo) return null
@@ -206,25 +228,34 @@ export function GameCard({
                                     })}
                                 </Flex>
                             )}
-
-                            <Box position="absolute" bottom={0} w="100%" h="40%" bg="linear-gradient(to top, #0b163d 0%, transparent 100%)" pointerEvents="none" />
+                            <Box
+                                position="absolute"
+                                bottom={0}
+                                w="100%"
+                                h="40%"
+                                bg="linear-gradient(to top, #0b163d 0%, #0b163d00 100%)"
+                                pointerEvents="none"
+                            />
                         </Box>
 
                         {/* Content */}
-                        <Flex direction="column" px={1.5} py={2} h="100px" justify="center" align="center" color="white" gap={1}>
+                        <Flex direction="column" px={1} py={2} h="100px" justify="center" align="center" color="white" gap={1}>
                             <Text fontWeight="bold" textAlign="center" lineClamp={2} fontSize="sm" lineHeight="1.3" w="100%">
                                 {label}
                             </Text>
                             <Flex direction="column" gap={0.5} w="100%">
                                 {stats?.slice(0, 2).map((stat, index) => (
                                     <Flex key={index} align="center" justify="center" gap={1} fontSize="sm" color="gray.300">
-                                        {!stat.label && (
-                                            <Box color="gray.400" fontSize="sm" pr={1}>
-                                                {getStatIcon(stat.unit)}
-                                            </Box>
-                                        )}
-                                        <Text>
-                                            {stat.label ? stat.label : `${stat.value.toString()} ${stat.unit}`}
+                                        <Box color="gray.400">
+                                            {getStatIcon(stat.unit)}
+                                        </Box>
+                                        <Text
+                                            textAlign="left"
+                                            whiteSpace="normal"
+                                            overflowWrap="break-word"
+                                            minW={0}
+                                        >
+                                            {stat.label ?? `${stat.value} ${stat.unit}`}
                                         </Text>
                                     </Flex>
                                 ))}
@@ -233,6 +264,6 @@ export function GameCard({
                     </Box>
                 </Box>
             </Box>
-        </Box>
+        </Button>
     )
 }

@@ -124,7 +124,6 @@ public static class EraComponentSelector
 
             var backfill = pool
                 .Where(p => p.Era.Start == era.Start)
-                .Where(p => CountForEraType(selected, p.Era.Start, p.Type) < maxPerTypePerEra)
                 .OrderByDescending(p => p.Strength)
                 .Take(perEraMin - have)
                 .ToList();

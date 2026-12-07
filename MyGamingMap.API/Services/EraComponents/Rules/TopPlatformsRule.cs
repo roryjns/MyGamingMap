@@ -57,6 +57,9 @@ public sealed class TopPlatformsRule : IEraComponentRule
         if (era.PS3GamesPlayed > 0)
             list.Add(("PS3", era.PS3GamesPlayed));
 
+        if (era.PSVitaGamesPlayed > 0)
+            list.Add(("PS Vita", era.PSVitaGamesPlayed));
+
         if (era.PS4GamesPlayed > 0)
             list.Add(("PS4", era.PS4GamesPlayed));
 
@@ -69,9 +72,18 @@ public sealed class TopPlatformsRule : IEraComponentRule
     private static string Describe(List<(string Label, int Value)> shares)
     {
         var total = shares.Sum(s => s.Value);
-        var (Label, Value) = shares.OrderByDescending(s => s.Value).First();
-        var share = Value / (double)total;
-        return $"You played {share:P0} of your console games on {Label} this era.";
+        var peak = shares.Max(s => s.Value);
+        var topPlatforms = shares
+            .Where(s => s.Value == peak)
+            .Select(s => s.Label)
+            .ToList();
+
+        var percentage = peak / (double)total;
+
+        if (topPlatforms.Count == 1)
+            return $"{topPlatforms[0]} was your go-to platform, accounting for {percentage:P0} of the games you played.";
+
+        return $"You split your gaming equally between {string.Join(" and ", topPlatforms)}.";
     }
 
     private void Log(EraAnalytics era, string decision) =>

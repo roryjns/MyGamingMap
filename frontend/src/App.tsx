@@ -1,13 +1,18 @@
-import { useCallback, useState, useEffect } from "react"
+
+import { useCallback, useState, useEffect, useRef, useMemo } from "react"
 import { Text, Link, IconButton, Box, Flex, Heading, Tabs, Menu, Portal } from "@chakra-ui/react"
 import { LuMenu } from "react-icons/lu"
 import { ColorModeButton, useColorMode } from './components/ui/color-mode'
 import { BrowserRouter, Route, Routes, Link as RouterLink, useLocation, useNavigate } from "react-router-dom"
+import { useEraProgress } from "./hooks/useEraProgress"
+import { useComponentProgress } from "./hooks/useComponentProgress"
 
 import Home from "./pages/Home"
 import FAQs from "./pages/FAQs"
 import PrivacyPolicy from "./pages/Privacy"
+import UpdateNpsso from "./pages/UpdateNPSSO"
 import Results from "./pages/Results"
+import NotFound from "./pages/NotFound"
 
 import './App.css'
 
@@ -20,26 +25,59 @@ export default function App() {
 }
 
 function AppContent() {
-  const [username, setUsername] = useState("")
+  const navigate = useNavigate()
+  const location = useLocation()
+
   const [isSearching, setIsSearching] = useState(false)
-  const [searchError, setSearchError] = useState('')
+  const [searchError, setSearchError] = useState("")
   const [analytics, setAnalytics] = useState<any>(null)
   const [activeTab, setActiveTab] = useState("")
+
+  const eraStarts = useMemo(
+    () => analytics?.map?.eras?.map((era: any) => era.start) ?? [],
+    [analytics]
+  )
+
+  const eraProgress = useEraProgress(eraStarts)
+  const componentProgress = useComponentProgress()
+
+  // Reset both progress systems whenever new analytics arrive.
+  useEffect(() => {
+    if (!analytics) return
+
+    eraProgress.reset()
+    componentProgress.reset()
+  }, [analytics])
+
   const { toggleColorMode } = useColorMode()
-  const location = useLocation()
-  const navigate = useNavigate()
+
+  const searchedUsername = useRef<string | null>(null)
+
+  const staticPaths = ["/faqs", "/privacy", "/update-npsso"]
+
+  const isStaticPage = staticPaths.includes(location.pathname.toLowerCase())
+
+  const routeUsername = !isStaticPage
+    ? location.pathname.match(/^\/([^/]+)\/?$/)?.[1] ?? null
+    : null
+
+  const isResultsPage = Boolean(routeUsername)
+  const [username, setUsername] = useState("")
 
   const handleUsernameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const sanitised = e.target.value
-      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .replace(/[^a-zA-Z0-9_-]/g, "")
       .slice(0, 16)
 
     setUsername(sanitised)
+    setSearchError("")
   }
 
   const handleSubmitSearch = (e: React.FormEvent) => {
     e.preventDefault()
+
     if (!username) return
+
     setSearchError("")
     navigate(`/${encodeURIComponent(username)}`)
   }
@@ -48,6 +86,7 @@ function AppContent() {
     if (!searchUsername) return
 
     setSearchError("")
+    setAnalytics(null)
     setIsSearching(true)
 
     try {
@@ -60,50 +99,93 @@ function AppContent() {
 
         try {
           const errorData = await response.json()
+
           if (errorData.message) {
             message = errorData.message
           }
         } catch {
           if (response.status === 500) {
-            message = 'The server encountered an unknown error'
+            message = "The server encountered an unknown error"
           }
         }
 
         setSearchError(message)
-        setUsername("")
         return
       }
 
       const data = await response.json()
+
       setAnalytics(data)
       setActiveTab("map")
-    } catch (error) {
-      setSearchError('Unable to connect to the server')
-      setUsername("")
+    } catch {
+      setSearchError("Unable to connect to the server")
     } finally {
       setIsSearching(false)
     }
   }, [])
 
-  const handleTabChange = (tab: string) => {
-    setActiveTab(tab)
-    location.pathname = "/:username"
-    window.scrollTo(0, 0)
-  }
+  // Generate analytics when entering a player profile.
+  useEffect(() => {
+    if (!routeUsername) return
 
+    setUsername(routeUsername)
+
+    if (searchedUsername.current === routeUsername) return
+
+    searchedUsername.current = routeUsername
+    void handleSearch(routeUsername)
+  }, [routeUsername, handleSearch])
+
+  // Replace the requested username with the canonical username.
+  // Updating the ref prevents another analytics request.
+  useEffect(() => {
+    if (
+      routeUsername &&
+      analytics?.username &&
+      routeUsername !== analytics.username
+    ) {
+      searchedUsername.current = analytics.username
+
+      navigate(`/${encodeURIComponent(analytics.username)}`, {
+        replace: true
+      })
+    }
+  }, [analytics, routeUsername, navigate])
+
+  // Return to Home after a failed search.
+  useEffect(() => {
+    if (searchError && isResultsPage) {
+      searchedUsername.current = null
+      navigate("/", { replace: true })
+    }
+  }, [searchError, isResultsPage, navigate])
+
+  // Reset search state when returning Home.
+  // Static pages retain analytics but hide the results navigation.
   useEffect(() => {
     if (location.pathname === "/") {
+      searchedUsername.current = null
       setAnalytics(null)
       setActiveTab("")
       setUsername("")
-    } else if (
-      location.pathname === "/faqs" ||
-      location.pathname === "/privacy"
-    ) {
-      setActiveTab("")
     }
+
     window.scrollTo(0, 0)
   }, [location.pathname])
+
+  const handleTabChange = (tab: string) => {
+    if (!tab || !analytics?.username) return
+
+    setActiveTab(tab)
+
+    const target = `/${encodeURIComponent(analytics.username)}`
+
+    if (location.pathname !== target) {
+      navigate(target)
+    }
+
+    window.scrollTo(0, 0)
+  }
 
   return (
     <Box minH="100vh" display="flex" flexDirection="column">
@@ -118,10 +200,9 @@ function AppContent() {
         </RouterLink>
 
         {/* Desktop navigation */}
-        {analytics && (
+        {analytics && location.pathname !== "/" && (
           <Tabs.Root
             value={activeTab}
-            onValueChange={(details) => handleTabChange(details.value)}
             variant="plain"
             position="absolute"
             left="50%"
@@ -134,27 +215,55 @@ function AppContent() {
             }}
           >
             <Tabs.List>
-              <Tabs.Indicator
-                _dark={{ bg: "brand.dark_blue" }} // Dark mode background
-              />
-              <Tabs.Trigger fontSize="md" value="map">Map</Tabs.Trigger>
-              <Tabs.Trigger fontSize="md" value="hall-of-fame">Hall of Fame</Tabs.Trigger>
-              <Tabs.Trigger fontSize="md" value="tier-list">Tier List</Tabs.Trigger>
+              <Tabs.Indicator opacity={isStaticPage ? 0 : 1} _dark={{ bg: "brand.dark_blue" }} />
+              <Tabs.Trigger
+                fontSize="md"
+                value="map"
+                data-static={isStaticPage ? "" : undefined}
+                onClick={() => handleTabChange("map")}
+              >
+                Map
+              </Tabs.Trigger>
+              <Tabs.Trigger
+                fontSize="md"
+                value="hall-of-fame"
+                data-static={isStaticPage ? "" : undefined}
+                onClick={() => handleTabChange("hall-of-fame")}
+              >
+                Hall of Fame
+              </Tabs.Trigger>
+              <Tabs.Trigger
+                fontSize="md"
+                value="tier-list"
+                data-static={isStaticPage ? "" : undefined}
+                onClick={() => handleTabChange("tier-list")}
+              >
+                Tier List
+              </Tabs.Trigger>
             </Tabs.List>
           </Tabs.Root>
         )}
 
         <Box ml="auto" display={{ base: "none", md: "block" }}>
-          <ColorModeButton />
+          <Flex align="center" gap="3">
+            {analytics?.username && location.pathname !== "/" && (
+              <Text
+                fontSize="md"
+                fontWeight="semibold"
+                color="fg.muted"
+              >
+                {analytics.username == "me" ? "" : analytics.username }
+              </Text>
+            )}
+            <ColorModeButton />
+          </Flex>
         </Box>
 
         {/* Mobile menu */}
         <Box ml="auto" display={{ base: "block", md: "none" }}>
-          {!analytics ? (
-            // Before analytics: keep colour mode button visible
+          {!analytics || location.pathname === "/" ? (
             <ColorModeButton />
           ) : (
-            // After analytics: collapse everything into hamburger menu
             <Menu.Root>
               <Menu.Trigger asChild>
                 <IconButton variant="ghost" aria-label="Open menu">
@@ -165,11 +274,19 @@ function AppContent() {
               <Portal>
                 <Menu.Positioner>
                   <Menu.Content>
-                    <Menu.Item value="map" onClick={() => handleTabChange("map")} _highlighted={{ _dark: { bg: "brand.dark_blue" } }}>Map</Menu.Item>
-                    <Menu.Item value="hall-of-fame" onClick={() => handleTabChange("hall-of-fame")} _highlighted={{ _dark: { bg: "brand.dark_blue" } }}>Hall of Fame</Menu.Item>
-                    <Menu.Item value="tier-list" onClick={() => handleTabChange("tier-list")} _highlighted={{ _dark: { bg: "brand.dark_blue" } }}>Tier List</Menu.Item>
+                    <Menu.Item value="map" onClick={() => handleTabChange("map")}>
+                      Map
+                    </Menu.Item>
+                    <Menu.Item value="hall-of-fame" onClick={() => handleTabChange("hall-of-fame")}>
+                      Hall of Fame
+                    </Menu.Item>
+                    <Menu.Item value="tier-list" onClick={() => handleTabChange("tier-list")}>
+                      Tier List
+                    </Menu.Item>
                     <Menu.Separator />
-                    <Menu.Item value="color-mode" _highlighted={{ _dark: { bg: "brand.dark_blue" } }} onClick={toggleColorMode}>Toggle Colour Mode</Menu.Item>
+                    <Menu.Item value="color-mode" onClick={toggleColorMode}>
+                      Toggle Colour Mode
+                    </Menu.Item>
                   </Menu.Content>
                 </Menu.Positioner>
               </Portal>
@@ -180,20 +297,37 @@ function AppContent() {
 
       <Box as="main" flex="1" display="flex" width="100%" mx="auto" flexDirection="column" p="10">
         <Routes>
-          <Route path="/" element={
-            <Home username={username} searchError={searchError} handleUsernameChange={handleUsernameChange} handleSubmit={handleSubmitSearch} />
-          }
+          <Route
+            path="/"
+            element={
+              <Home
+                username={username}
+                searchError={searchError}
+                handleUsernameChange={handleUsernameChange}
+                handleSubmit={handleSubmitSearch}
+              />
+            }
           />
-          <Route path="/:username" element={
-            <Results
-              analytics={analytics}
-              isSearching={isSearching}
-              searchError={searchError}
-              activeTab={activeTab}
-              handleSearch={handleSearch} />
-          } />
+
           <Route path="/faqs" element={<FAQs />} />
           <Route path="/privacy" element={<PrivacyPolicy />} />
+          <Route path="/update-npsso" element={<UpdateNpsso />} />
+
+          <Route
+            path="/:username"
+            element={
+              <Results
+                analytics={analytics}
+                isSearching={isSearching}
+                searchError={searchError}
+                activeTab={activeTab}
+                eraProgress={eraProgress}
+                componentProgress={componentProgress}
+              />
+            }
+          />
+
+          <Route path="*" element={<NotFound />} />
         </Routes>
       </Box>
 

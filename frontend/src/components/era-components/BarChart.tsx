@@ -10,6 +10,7 @@ import esrbE from "../../assets/esrb-e.png"
 import esrbE10 from "../../assets/esrb-e10+.png"
 import esrbT from "../../assets/esrb-t.png"
 import esrbM from "../../assets/esrb-m.png"
+import { useEffect, useState } from "react"
 
 export type ChartEntry = {
     label: string
@@ -20,6 +21,8 @@ export type ChartEntry = {
 export type BarChartProps = {
     entries: ChartEntry[]
     isActive?: boolean
+    isCompleted?: boolean
+    onComplete?: () => void
     color?: string
 }
 
@@ -37,11 +40,29 @@ const ratingImages: Record<string, string> = {
     "M": esrbM,
 }
 
-export function BarChart({ entries, isActive = true, color = "brand.yellow" }: BarChartProps) {
+export function BarChart({
+    entries,
+    isActive = true,
+    isCompleted = false,
+    onComplete,
+    color = "brand.yellow"
+}: BarChartProps) {
+    const [animationStarted, setAnimationStarted] = useState(false)
+
+    useEffect(() => {
+        if (!isActive) setAnimationStarted(false)
+    }, [isActive])
+
     const chart = useChart({
         data: entries || [],
         series: [{ name: "value", color: color }]
     })
+
+    useEffect(() => {
+        if (isActive && !isCompleted && entries?.length) {
+            onComplete?.()
+        }
+    }, [isActive, isCompleted, entries?.length, onComplete])
 
     if (!entries || entries.length === 0) {
         return <Text color="gray.500">No data to display.</Text>
@@ -98,8 +119,8 @@ export function BarChart({ entries, isActive = true, color = "brand.yellow" }: B
     }
 
     return (
-        <Box w="100%" maxW={isVertical ? "700px" : "400px"} mx="auto">
-            <Chart.Root chart={chart} h="18rem">
+        <Box w="100%" maxW={isVertical ? "700px" : "400px"} minH={{ base: "21.4rem", md: "0rem" }} mx="auto" display="flex" alignItems="center" justifyContent="center">
+            <Chart.Root chart={chart} h="18rem" opacity={animationStarted ? 1 : 0} transition="opacity 0.1s ease">
                 <ResponsiveContainer >
                     <RechartsBarChart
                         key={isActive ? "active" : "inactive"}
@@ -109,7 +130,7 @@ export function BarChart({ entries, isActive = true, color = "brand.yellow" }: B
                             top: isVertical ? 0 : 25,
                             right: isVertical ? 80 : 0,
                             left: 0,
-                            bottom: isVertical ? 0 : 25
+                            bottom: (isVertical || !isRatingChart) ? 0 : 25
                         }}
                         barCategoryGap={isVertical ? "35%" : "15%"}
                     >
@@ -134,7 +155,7 @@ export function BarChart({ entries, isActive = true, color = "brand.yellow" }: B
                                     axisLine={false}
                                     tickLine={false}
                                     interval={0}
-                                    height={isRatingChart ? 70 : 60} // Extra height for images
+                                    height={isRatingChart ? 70 : 40} // Extra height for images
                                     tick={renderTick}
                                 />
                                 <YAxis type="number" hide domain={[0, 'dataMax']} />
@@ -143,7 +164,10 @@ export function BarChart({ entries, isActive = true, color = "brand.yellow" }: B
 
                         <Bar
                             dataKey="value"
+                            isAnimationActive={isActive}
                             animationDuration={600}
+                            animationBegin={0}
+                            onAnimationStart={() => setAnimationStarted(true)}
                             shape={(props: any) => {
                                 const { index } = props
                                 const isTop = index === topIndex

@@ -13,14 +13,14 @@ public sealed class LlmEraSummaryService(IChatClient client, ILogger<LlmEraSumma
         if (eras.Count == 0) return [];
 
         var userPrompt = EraFactsBuilder.BuildBatchPrompt(eras);
-        _logger.LogDebug("Batch user prompt ({Chars} chars):\n{Prompt}", userPrompt.Length, userPrompt);
+        Console.WriteLine($"Batch user prompt ({userPrompt.Length} chars):\n{userPrompt}");
 
         try
         {
             var messages = new List<ChatMessage>
             {
                 new(ChatRole.System, SystemPrompt),
-                new(ChatRole.User, EraFactsBuilder.BuildBatchPrompt(eras)),
+                new(ChatRole.User, userPrompt),
             };
 
             var response = await _client.GetResponseAsync<EraSummariesResponse>(
@@ -353,13 +353,13 @@ public sealed class LlmEraSummaryService(IChatClient client, ILogger<LlmEraSumma
         return new DateTime(y, m, 1);
     }
 
-    private static bool IsValid(EraSummaryEntry r, EraFacts f)
+    private static bool IsValid(EraSummaryEntry r, EraFacts facts)
     {
         var reason = ValidationError(r);
         if (reason is null) return true;
 
         Console.WriteLine(
-            $"[Validation] era {f.Start:yyyy-MM} rejected: {reason} | " +
+            $"[Validation] era {facts.Start:yyyy-MM} rejected: {reason} | " +
             $"label={Truncate(r.Label, 60)} | summary={Truncate(r.Summary, 80)}");
         return false;
     }
@@ -391,10 +391,11 @@ public sealed class LlmEraSummaryService(IChatClient client, ILogger<LlmEraSumma
         return null;
     }
 
-    private static string Truncate(string? s, int max)
+    private static string Truncate(string? value, int max)
     {
-        if (string.IsNullOrEmpty(s)) return "<empty>";
-        s = s.ReplaceLineEndings(" ");
-        return s.Length <= max ? s : s[..max] + "…";
+        if (string.IsNullOrEmpty(value)) return "<empty>";
+        value = value.ReplaceLineEndings(" ");
+        return value.Length <= max ? value : value[..max] + "…";
     }
+
 }

@@ -12,7 +12,7 @@ public sealed class CompletedGamesRule : IEraComponentRule
     private const int MinQuizDistractors = 2;
     private const double NearMissMinProgress = 70;
 
-    private const string Title = "Your trophy completions";
+    private const string Title = "Your Trophy Completions";
     private const string Description = "The games you completed this era.";
 
     public bool IsEligible(EraAnalytics era) => era.CompletedGames.Count > 0;
@@ -54,20 +54,20 @@ public sealed class CompletedGamesRule : IEraComponentRule
         return new CalloutComponent
         {
             Title = Title,
-            Description = Description,
+            Description = all.Count == 1
+                ? "You saw this one through to completion. Nice work!"
+                : Description,
             Entries = entries,
         };
     }
 
     private static GridComponent BuildGrid(IReadOnlyList<EnrichedPlayerGame> all)
     {
-        var ordered = all.Take(GridMax).ToList();
-
         return new GridComponent
         {
             Title = Title,
             Description = Description,
-            Entries = [.. ordered.Select(ToGridEntry)],
+            Entries = [.. all.Select(ToGridEntry)],
         };
     }
 

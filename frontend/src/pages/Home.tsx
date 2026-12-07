@@ -1,4 +1,4 @@
-import { Field, Group, Input, Flex, IconButton , Text} from "@chakra-ui/react"
+import { Field, Group, Input, Flex, IconButton, Text } from "@chakra-ui/react"
 import { LuSearch } from "react-icons/lu"
 import { InfoTip } from "../components/ui/toggle-tip"
 
@@ -12,7 +12,7 @@ export default function Home({ username, searchError, handleUsernameChange, hand
                 <Field.Root required w="100%" maxW="350px" mx="auto" invalid={!!searchError}>
                     <Group attached w="100%">
                         <Input zIndex={1} fontSize="md" placeholder="Enter a PSN username" value={username} onChange={handleUsernameChange} />
-                        <IconButton variant="outline" aria-label="Search" type="submit">
+                        <IconButton variant="outline" aria-label="Search" type="submit" disabled={!username.trim()}>
                             <LuSearch />
                         </IconButton>
                     </Group>

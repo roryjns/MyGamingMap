@@ -1,7 +1,6 @@
 using MyGamingMap.API.Models.DTOs;
 using IGDB;
 using IGDB.Models;
-using Polly.RateLimit;
 using System.Diagnostics;
 using System.Text.Json;
 
@@ -9,11 +8,14 @@ namespace MyGamingMap.API.Services;
 
 public class IGDBService
 {
+    private sealed record IGDBLookupResult(Game RawGame, IGDBGame Game);
+
+    private sealed record IGDBMatchResult(
+        List<EnrichedPlayerGame> EnrichedGames,
+        IGDBBenchmarkResult BenchmarkResult);
     private readonly IGDBClient igdb;
 
-    private readonly SemaphoreSlim igdbLock = new(1);
-
-    private DateTime lastRequest = DateTime.MinValue;
+    private readonly IGDBRequestGate requestGate;
 
     private const string gameQueryFields =
         """
@@ -63,87 +65,95 @@ public class IGDBService
 
     private readonly DatabaseService databaseService;
 
+#if DEBUG
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true
     };
+#endif
 
-    public IGDBService(DatabaseService databaseService, IConfiguration configuration)
+    public IGDBService(
+        DatabaseService databaseService,
+        IConfiguration configuration,
+        IGDBRequestGate requestGate)
     {
         this.databaseService = databaseService;
+        this.requestGate = requestGate;
         var clientId = configuration["IGDB:ClientId"];
         var clientSecret = configuration["IGDB:ClientSecret"];
 
         if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(clientSecret)) throw new Exception("Missing IGDB credentials");
 
-        igdb = new IGDBClient(clientId, clientSecret);
         igdb = IGDBClient.CreateWithDefaults(clientId, clientSecret);
     }
 
-    public async Task<List<EnrichedPlayerGame>> GetEnrichedGames(List<PlayerGame> playerGames)
+    public async Task<List<EnrichedPlayerGame>> GetEnrichedGames(
+        List<PlayerGame> playerGames,
+        CancellationToken cancellationToken = default)
     {
-        var result = await GetIGDBGamesInternal(playerGames, useDatabase: true);
+        var result = await GetIGDBGamesInternal(
+            playerGames,
+            useDatabase: true,
+            cancellationToken: cancellationToken);
 
+#if DEBUG
+        // Keep the full enrichment snapshot available during development only.
+        // Writing it on every production request adds avoidable disk I/O.
         await File.WriteAllTextAsync(
             "enriched_games.json",
-            JsonSerializer.Serialize(
-                result.EnrichedGames,
-                JsonOptions
-            )
-        );
+            JsonSerializer.Serialize(result.EnrichedGames, JsonOptions),
+            cancellationToken);
+#endif
 
+        cancellationToken.ThrowIfCancellationRequested();
         return result.EnrichedGames;
     }
 
-    private async Task<IGDBMatchingResult> GetIGDBGamesInternal(List<PlayerGame> playerGames, bool useDatabase = true)
+    private async Task<IGDBMatchResult> GetIGDBGamesInternal(
+        List<PlayerGame> playerGames,
+        bool useDatabase = true,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var stopwatch = Stopwatch.StartNew();
 
-        // Stage 1: Remove known failures
+        // Stage 1: Remove known failures. Partition in one pass so each PSN
+        // game's lookup key is formatted and checked only once.
         var failedLookupKeys = useDatabase
-            ? await databaseService.GetFailedLookupKeys()
-            : []; var originalPlayerGameCount = playerGames.Count;
+            ? await databaseService.GetFailedLookupKeys(cancellationToken)
+            : [];
+        var originalPlayerGameCount = playerGames.Count;
 
-        var previouslyFailedGames = playerGames
-            .Where(pg =>
-                failedLookupKeys.Contains(
-                    $"{pg.Name}|{pg.Platform}"
-                )
-            )
-            .ToList();
-
-        var gamesToLookup = playerGames
-            .Where(pg =>
-                !failedLookupKeys.Contains(
-                    $"{pg.Name}|{pg.Platform}"
-                )
-            )
-            .ToList();
-
-        var skippedFailedLookups = previouslyFailedGames.Count;
-
-        Console.WriteLine($"Skipped failed lookups: {skippedFailedLookups}/{originalPlayerGameCount}");
-
+        var gamesToLookup = new List<PlayerGame>(originalPlayerGameCount);
         var enrichedGames = new List<EnrichedPlayerGame>();
+        var skippedFailedLookups = 0;
 
-        // Previously failed games are still included,
-        // but with no IGDB match.
-        foreach (var playerGame in previouslyFailedGames)
+        foreach (var playerGame in playerGames)
         {
-            enrichedGames.Add(
-                new EnrichedPlayerGame
+            var lookupKey = $"{playerGame.Name}|{playerGame.Platform}";
+
+            if (useDatabase && failedLookupKeys.Contains(lookupKey))
+            {
+                skippedFailedLookups++;
+                enrichedGames.Add(new EnrichedPlayerGame
                 {
                     PlayerGame = playerGame,
                     IGDBGame = null
-                }
-            );
+                });
+            }
+            else
+            {
+                gamesToLookup.Add(playerGame);
+            }
         }
+
+        Console.WriteLine($"Skipped failed lookups: {skippedFailedLookups}/{originalPlayerGameCount}");
 
         using var concurrencyLimiter = new SemaphoreSlim(6);
 
         async Task<T?> ExecuteLimited<T>(Func<Task<T?>> operation)
         {
-            await concurrencyLimiter.WaitAsync();
+            await concurrencyLimiter.WaitAsync(cancellationToken);
 
             try
             {
@@ -167,15 +177,22 @@ public class IGDBService
 
         if (useDatabase)
         {
+            var databaseIdsByPlayerGame = await databaseService.GetIGDBIds(
+                gamesToLookup,
+                cancellationToken);
+
             foreach (var playerGame in gamesToLookup)
             {
-                var igdbId = await databaseService.GetIGDBId(playerGame.ConceptId, playerGame.TrophyData.Select(t => t.NpCommunicationId));
-                if (igdbId is long id) databaseMatches.Add((playerGame, igdbId.Value));
-                else unmatchedAfterDatabase.Add(playerGame);
+                if (databaseIdsByPlayerGame.TryGetValue(playerGame, out var igdbId))
+                    databaseMatches.Add((playerGame, igdbId));
+                else
+                    unmatchedAfterDatabase.Add(playerGame);
             }
 
             var databaseGameIds = databaseMatches.Select(x => x.IGDBId).Distinct().ToList();
-            var databaseGames = await databaseService.GetGamesByIGDBIds(databaseGameIds);
+            var databaseGames = await databaseService.GetGamesByIGDBIds(
+                databaseGameIds,
+                cancellationToken);
 
             foreach (var mapping in databaseMatches)
             {
@@ -211,19 +228,23 @@ public class IGDBService
         var nameLookupTasks = unmatchedAfterDatabase.Select(async playerGame => new
         {
             PlayerGame = playerGame,
-            IGDBGame = await ExecuteLimited(() => LookupByName(playerGame.Name, playerGame.Platform))
+            IGDBGame = await ExecuteLimited(() => LookupByName(playerGame.Name, playerGame.Platform, cancellationToken))
         });
 
         var nameLookupResults = await Task.WhenAll(nameLookupTasks);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var matchedByName = nameLookupResults.Where(r => r.IGDBGame != null).ToList();
+        var mappingsToSave = new List<(PlayerGame PlayerGame, long IGDBId)>();
 
         foreach (var result in matchedByName)
         {
             if (useDatabase)
             {
-                await databaseService.SaveGame(result.IGDBGame!.RawGame);
-                await databaseService.SaveGameMapping(result.PlayerGame, result.IGDBGame.Game.IGDB_Id);
+                await databaseService.SaveGame(
+                    result.IGDBGame!.RawGame,
+                    cancellationToken);
+                mappingsToSave.Add((result.PlayerGame, result.IGDBGame.Game.IGDBId));
             }
 
             enrichedGames.Add(
@@ -250,14 +271,14 @@ public class IGDBService
             $"{noConceptId}/{originalPlayerGameCount} " +
             $"({(double)noConceptId / originalPlayerGameCount:P1})");
 
-        // These cannot proceed to ConceptId lookup
-        foreach (var playerGame in unmatchedAfterName.Where(g => g.ConceptId == null))
-        {
-            if (useDatabase)
-            {
-                await databaseService.SaveFailedLookup(playerGame);
-            }
+        // These cannot proceed to ConceptId lookup. Persist all failures in
+        // one batch rather than querying and saving once per game.
+        var unmatchedWithoutConceptId = unmatchedAfterName
+            .Where(game => game.ConceptId == null)
+            .ToList();
 
+        foreach (var playerGame in unmatchedWithoutConceptId)
+        {
             enrichedGames.Add(
                 new EnrichedPlayerGame
                 {
@@ -283,23 +304,29 @@ public class IGDBService
         {
             PlayerGames = group.ToList(),
 
-            IGDBGame = await LookupByConceptId(
-                group.Key.ConceptId!.Value,
-                group.Key.Platform
-            )
+            IGDBGame = await ExecuteLimited(
+                () => LookupByConceptId(
+                    group.Key.ConceptId!.Value,
+                    group.Key.Platform,
+                    cancellationToken))
         });
 
         var conceptLookupResults = await Task.WhenAll(conceptLookupTasks);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var matchedByConceptId = conceptLookupResults.Where(r => r.IGDBGame != null).ToList();
 
         foreach (var result in conceptLookupResults.Where(r => r.IGDBGame != null))
         {
-            if (useDatabase) await databaseService.SaveGame(result.IGDBGame!.RawGame);
+            if (useDatabase)
+                await databaseService.SaveGame(
+                    result.IGDBGame!.RawGame,
+                    cancellationToken);
 
             foreach (var playerGame in result.PlayerGames)
             {
-                if (useDatabase) await databaseService.SaveGameMapping(playerGame, result.IGDBGame!.Game.IGDB_Id);
+                if (useDatabase)
+                    mappingsToSave.Add((playerGame, result.IGDBGame!.Game.IGDBId));
 
                 enrichedGames.Add(
                     new EnrichedPlayerGame
@@ -311,15 +338,15 @@ public class IGDBService
             }
         }
 
+        var unmatchedAfterConceptId = conceptLookupResults
+            .Where(result => result.IGDBGame == null)
+            .SelectMany(result => result.PlayerGames)
+            .ToList();
+
         foreach (var result in conceptLookupResults.Where(r => r.IGDBGame == null))
         {
             foreach (var playerGame in result.PlayerGames)
             {
-                if (useDatabase)
-                {
-                    await databaseService.SaveFailedLookup(playerGame);
-                }
-
                 enrichedGames.Add(
                     new EnrichedPlayerGame
                     {
@@ -328,6 +355,14 @@ public class IGDBService
                     }
                 );
             }
+        }
+
+        if (useDatabase)
+        {
+            await databaseService.SaveGameMappings(mappingsToSave, cancellationToken);
+            await databaseService.SaveFailedLookups(
+                unmatchedWithoutConceptId.Concat(unmatchedAfterConceptId),
+                cancellationToken);
         }
 
         // Final statistics
@@ -347,6 +382,7 @@ public class IGDBService
                 enrichedGame.PlayerGame.ImageUrl = enrichedGame.IGDBGame.CoverId;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         stopwatch.Stop();
 
         var benchmarkResult =
@@ -360,20 +396,23 @@ public class IGDBService
             ProcessingTime = stopwatch.Elapsed,
         };
 
-        return new IGDBMatchingResult
-        {
-            EnrichedGames = enrichedGames,
-            BenchmarkResult = benchmarkResult
-        };
+        return new IGDBMatchResult(enrichedGames, benchmarkResult);
     }
 
-    public async Task<IGDBBenchmarkResult> GetIGDBGamesBenchmark(List<PlayerGame> playerGames)
+    public async Task<IGDBBenchmarkResult> GetIGDBGamesBenchmark(
+        List<PlayerGame> playerGames,
+        CancellationToken cancellationToken = default)
     {
-        var result = await GetIGDBGamesInternal(playerGames);
+        var result = await GetIGDBGamesInternal(
+            playerGames,
+            cancellationToken: cancellationToken);
         return result.BenchmarkResult;
     }
 
-    private async Task<IGDBGameResult?> LookupByName(string Name, string Platform)
+    private async Task<IGDBLookupResult?> LookupByName(
+        string Name,
+        string Platform,
+        CancellationToken cancellationToken)
     {
         var searchName = Name.Replace("\\", "\\\\").Replace("\"", "\\\"");
 
@@ -400,8 +439,8 @@ public class IGDBService
             where game_type = (0,3,4,6,8,9,10,11);
             limit 100;
             """
-            )
-        );
+            ),
+            cancellationToken);
 
         var candidates = matches
         .Where(g =>
@@ -463,11 +502,7 @@ public class IGDBService
 
                 if (bestMatch.Game.Id != null)
                 {
-                    return new IGDBGameResult
-                    {
-                        RawGame = bestMatch.Game,
-                        Game = CastToIGDBGame(bestMatch.Game)
-                    };
+                    return new IGDBLookupResult(bestMatch.Game, CastToIGDBGame(bestMatch.Game));
                 }
             }
             else
@@ -481,7 +516,10 @@ public class IGDBService
         return null;
     }
 
-    private async Task<IGDBGameResult?> LookupByConceptId(int ConceptId, string Platform)
+    private async Task<IGDBLookupResult?> LookupByConceptId(
+        int ConceptId,
+        string Platform,
+        CancellationToken cancellationToken)
     {
         var externalGames = await ExecuteIGDBRequest(() =>
             igdb.QueryAsync<ExternalGame>(
@@ -492,8 +530,8 @@ public class IGDBService
                 & uid = "{ConceptId}";
                 limit 100;
                 """
-            )
-        );
+            ),
+            cancellationToken);
 
         if (externalGames.Length == 0)
         {
@@ -516,8 +554,8 @@ public class IGDBService
                 & game_type = (0,3,4,6,8,9,10,11);
                 limit 100;
                 """
-            )
-        );
+            ),
+            cancellationToken);
 
         var platformIds = Platform
             ?.Split(',', StringSplitOptions.RemoveEmptyEntries)
@@ -544,15 +582,15 @@ public class IGDBService
             // If this is an episode with a parent game, use its parent game instead.
             if (game.GameType?.Value?.Type == "Episode" && game.ParentGame?.Id != null)
             {
-                var parentGame = (await ExecuteIGDBRequest(() =>
-                    igdb.QueryAsync<Game>(
+                var parentGame = (await ExecuteIGDBRequest(
+                    () => igdb.QueryAsync<Game>(
                         IGDBClient.Endpoints.Games,
                         $"""
                         fields {gameQueryFields};
                         where id = {game.ParentGame.Id};
                         limit 1;
-                        """
-                    ))).FirstOrDefault();
+                        """),
+                    cancellationToken)).FirstOrDefault();
 
                 if (parentGame != null)
                 {
@@ -563,11 +601,7 @@ public class IGDBService
 
             if (game.Id != null)
             {
-                return new IGDBGameResult
-                {
-                    RawGame = game,
-                    Game = CastToIGDBGame(game)
-                };
+                return new IGDBLookupResult(game, CastToIGDBGame(game));
             }
         }
 
@@ -580,21 +614,11 @@ public class IGDBService
 
         return new IGDBGame
         {
-            IGDB_Id = game.Id.Value,
+            IGDBId = game.Id.Value,
             Name = game.Name ?? "",
             CoverId = game.Cover?.Value?.ImageId,
 
-            Collections = game.Collections?.Values?
-                .Select(x => x.Name)
-                .Where(x => x != null)
-                .ToList() ?? [],
-
             Franchises = game.Franchises?.Values?
-                .Select(x => x.Name)
-                .Where(x => x != null)
-                .ToList() ?? [],
-
-            GameEngines = game.GameEngines?.Values?
                 .Select(x => x.Name)
                 .Where(x => x != null)
                 .ToList() ?? [],
@@ -604,8 +628,6 @@ public class IGDBService
                 .Where(x => x != null)
                 .ToList() ?? [],
 
-            GameType = game.GameType?.Value?.Type,
-
             Genres = game.Genres?.Values?
                 .Select(x => x.Name)
                 .Where(x => x != null)
@@ -614,17 +636,6 @@ public class IGDBService
             Themes = game.Themes?.Values?
                 .Select(x => x.Name)
                 .Where(x => x != null)
-                .ToList() ?? [],
-
-            PlayerPerspectives = game.PlayerPerspectives?.Values?
-                .Select(x => x.Name)
-                .Where(x => x != null)
-                .ToList() ?? [],
-
-            ScreenshotIds = game.Screenshots?.Values?
-                .Select(x => x.ImageId)
-                .Where(id => id != null)
-                .Select(id => id!)
                 .ToList() ?? [],
 
             Developers = game.InvolvedCompanies?.Values?
@@ -679,10 +690,7 @@ public class IGDBService
                 : null,
 
             ReviewRating = game.TotalRating,
-            ReviewCount = game.TotalRatingCount,
-            Storyline = game.Storyline,
-            Summary = game.Summary,
-            UpdatedAt = game.UpdatedAt ?? DateTimeOffset.MinValue
+            ReviewCount = game.TotalRatingCount
         };
     }
 
@@ -792,31 +800,18 @@ public class IGDBService
         return normalised.Trim();
     }
 
-    private async Task<T> ExecuteIGDBRequest<T>(Func<Task<T>> request)
+    private async Task<T> ExecuteIGDBRequest<T>(
+        Func<Task<T>> request,
+        CancellationToken cancellationToken)
     {
-        await igdbLock.WaitAsync();
-
         try
         {
-            var elapsed = DateTime.UtcNow - lastRequest;
-            var waitTime = TimeSpan.FromMilliseconds(250) - elapsed;
-            if (waitTime > TimeSpan.Zero) await Task.Delay(waitTime);
-            lastRequest = DateTime.UtcNow;
-            return await request();
+            return await requestGate.ExecuteAsync(request, cancellationToken);
         }
-        catch (RateLimitRejectedException ex)
+        catch (RestEase.ApiException exception)
         {
-            await Task.Delay(ex.RetryAfter);
-            return await request();
-        }
-        catch (RestEase.ApiException ex)
-        {
-            Console.WriteLine($"IGDB failed: {ex.StatusCode}");
+            Console.WriteLine($"IGDB failed: {exception.StatusCode}");
             throw;
-        }
-        finally
-        {
-            igdbLock.Release();
         }
     }
 
@@ -824,18 +819,13 @@ public class IGDBService
     {
         return new IGDBGame
         {
-            IGDB_Id = game.IGDBId,
+            IGDBId = game.IGDBId,
             Name = game.Name,
             CoverId = game.CoverId,
-            Collections = [.. game.Collections.Select(c => c.Name)],
             Franchises = [.. game.Franchises.Select(f => f.Name)],
-            GameEngines = [.. game.GameEngines.Select(ge => ge.Name)],
             GameModes = [.. game.GameModes.Select(gm => gm.Name)],
-            GameType = game.GameType?.Name,
             Genres = [.. game.Genres.Select(g => g.Name)],
-            ScreenshotIds = [.. game.Screenshots.Select(s => s.ImageId)],
             Themes = [.. game.Themes.Select(t => t.Name)],
-            PlayerPerspectives = [.. game.PlayerPerspectives.Select(pp => pp.Name)],
 
             Developers = [.. game.InvolvedCompanies
                 .Where(ic => ic.Developer)
@@ -863,10 +853,7 @@ public class IGDBService
             ESRB_Rating = game.ESRB_Rating,
             PEGI_Rating = game.PEGI_Rating,
             ReviewRating = game.ReviewRating,
-            ReviewCount = game.ReviewCount,
-            Storyline = game.Storyline,
-            Summary = game.Summary,
-            UpdatedAt = game.UpdatedAt
+            ReviewCount = game.ReviewCount
         };
     }
 }

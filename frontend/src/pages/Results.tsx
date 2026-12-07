@@ -1,34 +1,43 @@
-import { lazy, Suspense, useEffect, useRef } from "react"
-import { useParams, useNavigate } from "react-router-dom"
+import { lazy, Suspense } from "react"
 import { Flex, Spinner, Box, Text } from "@chakra-ui/react"
+import type { useEraProgress } from "../hooks/useEraProgress"
+import type { useComponentProgress } from "../hooks/useComponentProgress"
 
-const Map = lazy(() => import("../components/Map").then(({ Map }) => ({ default: Map })))
+const Map = lazy(() =>
+    import("../components/Map").then(({ Map }) => ({ default: Map }))
+)
 
-const HallOfFame = lazy(() => import("../components/HallOfFame").then(({ HallOfFame }) => ({ default: HallOfFame })))
+const HallOfFame = lazy(() =>
+    import("../components/HallOfFame").then(({ HallOfFame }) => ({ default: HallOfFame }))
+)
 
-const TierList = lazy(() => import("../components/TierList").then(({ TierList }) => ({ default: TierList })))
+const TierList = lazy(() =>
+    import("../components/TierList").then(({ TierList }) => ({ default: TierList }))
+)
 
-export default function Results({ analytics, isSearching, searchError, activeTab, handleSearch }: {
-    analytics: any, isSearching: boolean, searchError: string, activeTab: string, handleSearch: (username: string) => Promise<void>
+export default function Results({
+    analytics,
+    isSearching,
+    searchError,
+    activeTab,
+    eraProgress,
+    componentProgress
+}: {
+    analytics: any
+    isSearching: boolean
+    searchError: string
+    activeTab: string
+    eraProgress: ReturnType<typeof useEraProgress>
+    componentProgress: ReturnType<typeof useComponentProgress>
 }) {
-    const { username } = useParams()
-    const searchedUsername = useRef<string | null>(null)
-    const navigate = useNavigate()
+    const {
+        isCompleted,
+        markComplete,
+        completeAll,
+        isUnlocked
+    } = eraProgress
 
-    useEffect(() => {
-        if (username && !analytics && searchedUsername.current !== username) {
-            searchedUsername.current = username
-            handleSearch(username)
-        }
-    }, [username, analytics, handleSearch])
-
-    useEffect(() => {
-        if (searchError) {
-            navigate("/", { replace: true })
-        }
-    }, [searchError, navigate])
-
-    if (isSearching) {
+    if (isSearching || !analytics) {
         return (
             <Box flex="1" display="flex" flexDirection="column" justifyContent="center">
                 <Flex justify="center" align="center" flexDirection="column" gap="4">
@@ -39,25 +48,36 @@ export default function Results({ analytics, isSearching, searchError, activeTab
         )
     }
 
+    if (searchError) return null
+
     return (
-        <Box flex="1" display="flex" flexDirection="column" justifyContent="center" w="full">
+        <Box
+            flex="1"
+            display="flex"
+            flexDirection="column"
+            justifyContent="center"
+            w="full"
+        >
             <Suspense
                 fallback={
                     <Flex justify="center" align="center">
-                        <Spinner size="lg" animationDuration="0.5s" />
+                        <Spinner size="xl" />
                     </Flex>
                 }
             >
                 {activeTab === "map" && (
                     <Map
                         eras={analytics.map.eras}
+                        isCompleted={isCompleted}
+                        markComplete={markComplete}
+                        completeAll={completeAll}
+                        isUnlocked={isUnlocked}
+                        componentProgress={componentProgress}
                     />
                 )}
 
                 {activeTab === "hall-of-fame" && (
-                    <HallOfFame
-
-                    />
+                    <HallOfFame />
                 )}
 
                 {activeTab === "tier-list" && (

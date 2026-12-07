@@ -20,6 +20,6 @@ public sealed class TopGenresRule : ChartRule
     {
         // Because ChartMerge has already ordered the slices descending, the first slice is the top genre.
         var topGenre = slices[0].Label;
-        return $"{topGenre} was your most-played genre during this era.";
+        return $"{topGenre} was the defining genre of the era.";
     }
 }

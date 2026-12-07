@@ -33,7 +33,7 @@ const config = defineConfig({
         bg: {
           DEFAULT: {
             value: {
-              _light: "#e2e8f0f2",
+              _light: "#edf0f4f2",
               _dark: "#000b20f2 ",
             },
           },

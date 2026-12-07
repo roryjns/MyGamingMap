@@ -14,6 +14,8 @@ type TimelineEntry = {
 type TimelineProps = {
     entries: TimelineEntry[]
     isActive: boolean
+    isCompleted: boolean
+    onComplete: () => void
     color?: string
 }
 
@@ -26,11 +28,23 @@ const formatMonth = (month: string) => {
     return date.toLocaleDateString(undefined, { month: "short", year: "numeric" })
 }
 
-export function Timeline({ entries, isActive, color = "brand.yellow" }: TimelineProps) {
+export function Timeline({
+    entries,
+    isActive,
+    isCompleted,
+    onComplete,
+    color = "brand.yellow"
+}: TimelineProps) {
     const isMobile = useBreakpointValue({ base: true, md: false }) ?? false
     const columnsFor = (count: number) => Math.min(3, Math.max(1, count))
     const months = useMemo(() => entries ?? [], [entries])
     const [hasDealt, setHasDealt] = useState(false)
+
+    useEffect(() => {
+        if (isActive && !isCompleted && months.length > 0) {
+            onComplete()
+        }
+    }, [isActive, isCompleted, months.length, onComplete])
 
     useEffect(() => {
         if (!isActive) {
@@ -38,7 +52,6 @@ export function Timeline({ entries, isActive, color = "brand.yellow" }: Timeline
             return
         }
 
-        // A short delay so the slide is painted before the deal starts.
         const timeout = window.setTimeout(() => setHasDealt(true), 100)
         return () => window.clearTimeout(timeout)
     }, [isActive])
@@ -72,13 +85,13 @@ export function Timeline({ entries, isActive, color = "brand.yellow" }: Timeline
                     minW={isMobile ? "64px" : undefined}
                 >
                     <Box
-                        w={isMobile ? "10px" : "2px"}
+                        w={isMobile ? "10px" : "4px"}
                         h={isMobile ? "2px" : "10px"}
                         bg="currentColor"
                         borderRadius="full"
                         zIndex={1}
                     />
-                    <Text fontSize="md" fontWeight="semibold" whiteSpace="nowrap">
+                    <Text color="fg.muted" fontSize="md" fontWeight="semibold" whiteSpace="nowrap">
                         {formatMonth(month.month)}
                     </Text>
                 </Flex>
@@ -94,13 +107,19 @@ export function Timeline({ entries, isActive, color = "brand.yellow" }: Timeline
                     >
                         {games.map((game, i) => (
                             <Box
-                                key={`${game.name}-${i}`}
-                                borderRadius="sm"
-                                overflow="hidden"
-                                bg="black"
-                                aspectRatio={3 / 4}
-                                title={game.name}
-                            >
+    key={`${game.name}-${i}`}
+    borderRadius="sm"
+    overflow="hidden"
+    bg="black"
+    aspectRatio={3 / 4}
+    title={game.name}
+    transition="transform 0.25s ease, box-shadow 0.25s ease"
+    _hover={{
+        transform: "translateY(-3px)",
+        boxShadow: "md",
+        zIndex: 2,
+    }}
+>
                                 {game.imageUrl ? (
                                     <Image
                                         src={game.imageUrl.startsWith("https")
@@ -138,7 +157,7 @@ export function Timeline({ entries, isActive, color = "brand.yellow" }: Timeline
                         right={8}
                         top="4px"
                         h="2px"
-                        bg="whiteAlpha.300"
+                        bg="fg.subtle"
                         borderRadius="full"
                         zIndex={0}
                     />
@@ -159,7 +178,7 @@ export function Timeline({ entries, isActive, color = "brand.yellow" }: Timeline
                 bottom={0}
                 left="4px"
                 w="2px"
-                bg="whiteAlpha.300"
+                bg="fg.subtle"
                 borderRadius="full"
                 zIndex={0}
             />

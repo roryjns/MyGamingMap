@@ -36,8 +36,7 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
 
         });
 
-        var pruned = pruner.Prune(matrix, out var report);
-        //report.WriteTo(Console.Out);
+        var pruned = pruner.Prune(matrix);
 
         var smoother = new FeatureSmoother(new SmoothingOptions
         {
@@ -107,7 +106,7 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
         Console.WriteLine($"\nBest K by CH: {best.K} (CH={best.CH:F4})");
 
         // Analyze the base segmentation and get per-era shares.
-        var baseShares = AnalyzeEras(normalized, best.Segs, enrichedGames);
+        var baseShares = AnalyzeEras(normalized, best.Segs);
 
         IReadOnlyList<int> finalSegs;
 
@@ -130,13 +129,12 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
             finalSegs = curve.First(c => c.K == kTarget).Segs;
         }
 
-        //BoundaryAttribution.WriteTo(Console.Out, normalized, finalSegs, topN: 10);
-        AnalyzeEras(normalized, finalSegs, enrichedGames);
-
+#if DEBUG
         FeatureMatrixDebugWriter.WriteCsv(matrix, "raw-matrix.csv");
         FeatureMatrixDebugWriter.WriteCsv(pruned, "pruned-matrix.csv");
         FeatureMatrixDebugWriter.WriteCsv(smoothed, "smoothed-matrix.csv");
         FeatureMatrixDebugWriter.WriteCsv(normalized, "normalized-matrix.csv");
+#endif
 
         // Build the list of era objects from the final segmentation
         var map = BuildMap(normalized, finalSegs);
@@ -168,71 +166,154 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
         return map;
     }
 
+    private sealed class MonthlyGameBucket
+    {
+        public List<(EnrichedPlayerGame Game, double Hours)> GamesWithHours { get; } = [];
+        public int ActiveGamesCount { get; set; }
+        public int GamesStarted { get; set; }
+        public int GamesEnded { get; set; }
+        public int PlatinumActiveCount { get; set; }
+    }
+
     private static List<MonthlyAnalytic> CalculateMonthlyAnalytics(List<EnrichedPlayerGame> enrichedGames)
     {
-        var datedGames = enrichedGames
-            .Where(g =>
-                g.PlayerGame.FirstPlayed.HasValue &&
-                g.PlayerGame.LastPlayed.HasValue)
-            .ToList();
+        // Find the date range in one pass instead of repeatedly scanning the
+        // filtered collection for each minimum and maximum.
+        var datedGames = new List<EnrichedPlayerGame>();
+        DateTime? firstMonth = null;
+        DateTime? lastMonth = null;
 
-        if (datedGames.Count == 0) return [];
-
-        var firstMonth = new DateTime(
-            datedGames.Min(g => g.PlayerGame.FirstPlayed)!.Value.Year,
-            datedGames.Min(g => g.PlayerGame.FirstPlayed)!.Value.Month,
-            1);
-
-        var lastMonth = new DateTime(
-            datedGames.Max(g => g.PlayerGame.LastPlayed)!.Value.Year,
-            datedGames.Max(g => g.PlayerGame.LastPlayed)!.Value.Month,
-            1);
-
-        var result = new List<MonthlyAnalytic>();
-
-        for (var month = firstMonth; month <= lastMonth; month = month.AddMonths(1))
+        foreach (var game in enrichedGames)
         {
-            result.Add(CalculateMonth(datedGames, month));
+            var firstPlayed = game.PlayerGame.FirstPlayed;
+            var lastPlayed = game.PlayerGame.LastPlayed;
+            if (!firstPlayed.HasValue || !lastPlayed.HasValue) continue;
+
+            datedGames.Add(game);
+
+            var gameFirstMonth = new DateTime(firstPlayed.Value.Year, firstPlayed.Value.Month, 1);
+            var gameLastMonth = new DateTime(lastPlayed.Value.Year, lastPlayed.Value.Month, 1);
+
+            if (!firstMonth.HasValue || gameFirstMonth < firstMonth.Value)
+                firstMonth = gameFirstMonth;
+
+            if (!lastMonth.HasValue || gameLastMonth > lastMonth.Value)
+                lastMonth = gameLastMonth;
         }
+
+        if (datedGames.Count == 0 || !firstMonth.HasValue || !lastMonth.HasValue ||
+            lastMonth.Value < firstMonth.Value)
+        {
+            return [];
+        }
+
+        var monthCount = ((lastMonth.Value.Year - firstMonth.Value.Year) * 12) +
+                         lastMonth.Value.Month - firstMonth.Value.Month + 1;
+
+        var buckets = new MonthlyGameBucket[monthCount];
+        for (var i = 0; i < buckets.Length; i++)
+            buckets[i] = new MonthlyGameBucket();
+
+        // Allocate each game to the months in which it is active once. The old
+        // implementation scanned every dated game again for every month, and
+        // recalculated the same monthly hours while calculating trophy progress.
+        foreach (var game in datedGames)
+        {
+            var firstPlayed = game.PlayerGame.FirstPlayed!.Value;
+            var lastPlayed = game.PlayerGame.LastPlayed!.Value;
+            var firstGameMonth = new DateTime(firstPlayed.Year, firstPlayed.Month, 1);
+            var lastGameMonth = new DateTime(lastPlayed.Year, lastPlayed.Month, 1);
+
+            var startIndex = GetMonthOffset(firstMonth.Value, firstGameMonth);
+            var endIndex = GetMonthOffset(firstMonth.Value, lastGameMonth);
+            if (endIndex < startIndex) continue;
+
+            var monthlyHours = EstimateMonthlyHours(game);
+            var hasPlatinum = game.PlayerGame.TrophyData.Any(t => t.EarnedTrophies.Platinum > 0);
+
+            for (var monthIndex = startIndex; monthIndex <= endIndex; monthIndex++)
+            {
+                var month = firstMonth.Value.AddMonths(monthIndex);
+                var bucket = buckets[monthIndex];
+                bucket.ActiveGamesCount++;
+
+                if (firstPlayed >= month && firstPlayed < month.AddMonths(1))
+                    bucket.GamesStarted++;
+
+                if (lastPlayed >= month && lastPlayed < month.AddMonths(1))
+                    bucket.GamesEnded++;
+
+                if (hasPlatinum)
+                    bucket.PlatinumActiveCount++;
+
+                if (monthlyHours > 0)
+                    bucket.GamesWithHours.Add((game, monthlyHours));
+            }
+        }
+
+        var result = new List<MonthlyAnalytic>(monthCount);
+        for (var i = 0; i < monthCount; i++)
+            result.Add(CalculateMonth(buckets[i], firstMonth.Value.AddMonths(i)));
 
         return result;
     }
 
-    private static MonthlyAnalytic CalculateMonth(List<EnrichedPlayerGame> games, DateTime month)
+    private static int GetMonthOffset(DateTime firstMonth, DateTime month) =>
+        ((month.Year - firstMonth.Year) * 12) + month.Month - firstMonth.Month;
+
+    private static MonthlyAnalytic CalculateMonth(MonthlyGameBucket bucket, DateTime month)
     {
-        var monthEnd = month.AddMonths(1);
-
-        var activeGames = games
-            .Where(g =>
-                g.PlayerGame.FirstPlayed!.Value < monthEnd &&
-                g.PlayerGame.LastPlayed!.Value >= month)
-            .ToList();
-
-        var gameHours = activeGames
-            .Select(g => (Game: g, Hours: EstimateMonthlyHours(g)))
-            .Where(x => x.Hours > 0)
-            .ToList();
-
-        var hoursPlayedEstimate = gameHours.Sum(x => x.Hours);
-
-        var gamesStarted = activeGames.Count(g =>
-            g.PlayerGame.FirstPlayed!.Value >= month &&
-            g.PlayerGame.FirstPlayed!.Value < monthEnd);
-
-        var gamesEnded = activeGames.Count(g =>
-            g.PlayerGame.LastPlayed!.Value >= month &&
-            g.PlayerGame.LastPlayed!.Value < monthEnd);
+        var gameHours = bucket.GamesWithHours;
+        var hoursPlayedEstimate = 0.0;
+        foreach (var entry in gameHours)
+            hoursPlayedEstimate += entry.Hours;
 
         var newGameCutoff = month.AddMonths(-1);
         var longTailCutoff = month.AddMonths(-6);
 
-        var newGameHours = gameHours
-            .Where(x => x.Game.PlayerGame.FirstPlayed!.Value >= newGameCutoff)
-            .Sum(x => x.Hours);
+        var newGameHours = 0.0;
+        var longTailHours = 0.0;
+        var topGameHours = 0.0;
+        var secondGameHours = 0.0;
+        var thirdGameHours = 0.0;
+        var hoursConcentration = 0.0;
+        var weightedTrophyProgress = 0.0;
 
-        var longTailHours = gameHours
-            .Where(x => x.Game.PlayerGame.FirstPlayed!.Value < longTailCutoff)
-            .Sum(x => x.Hours);
+        if (hoursPlayedEstimate > 0)
+        {
+            foreach (var (game, hours) in gameHours)
+            {
+                var firstPlayed = game.PlayerGame.FirstPlayed!.Value;
+
+                if (firstPlayed >= newGameCutoff)
+                    newGameHours += hours;
+
+                if (firstPlayed < longTailCutoff)
+                    longTailHours += hours;
+
+                // Maintain the three largest monthly allocations without
+                // allocating and sorting a separate array of every game's hours.
+                if (hours >= topGameHours)
+                {
+                    thirdGameHours = secondGameHours;
+                    secondGameHours = topGameHours;
+                    topGameHours = hours;
+                }
+                else if (hours >= secondGameHours)
+                {
+                    thirdGameHours = secondGameHours;
+                    secondGameHours = hours;
+                }
+                else if (hours > thirdGameHours)
+                {
+                    thirdGameHours = hours;
+                }
+
+                var share = hours / hoursPlayedEstimate;
+                hoursConcentration += share * share;
+                weightedTrophyProgress += hours * (GetTrophyProgress(game) / 100.0);
+            }
+        }
 
         var newGameHoursShare = hoursPlayedEstimate > 0
             ? newGameHours / hoursPlayedEstimate
@@ -242,69 +323,53 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
             ? longTailHours / hoursPlayedEstimate
             : 0;
 
-        var topGameHoursShare = 0.0;
-        var top3GamesHoursShare = 0.0;
-        var hoursConcentration = 0.0;
+        var topGameHoursShare = hoursPlayedEstimate > 0
+            ? topGameHours / hoursPlayedEstimate
+            : 0;
 
-        if (hoursPlayedEstimate > 0)
-        {
-            var sortedDesc = gameHours
-                .Select(x => x.Hours)
-                .OrderByDescending(h => h)
-                .ToList();
+        var top3GamesHoursShare = hoursPlayedEstimate > 0
+            ? (topGameHours + secondGameHours + thirdGameHours) / hoursPlayedEstimate
+            : 0;
 
-            topGameHoursShare = sortedDesc[0] / hoursPlayedEstimate;
-            top3GamesHoursShare = sortedDesc.Take(3).Sum() / hoursPlayedEstimate;
+        var averageTrophyProgress = hoursPlayedEstimate > 0
+            ? weightedTrophyProgress / hoursPlayedEstimate
+            : 0;
 
-            foreach (var (Game, Hours) in gameHours)
-            {
-                var share = Hours / hoursPlayedEstimate;
-                hoursConcentration += share * share;
-            }
-        }
-
-        var averageTrophyProgress = CalculateAverageTrophyProgress(activeGames);
-
-        var platinumActiveCount = activeGames.Count(g =>
-            g.PlayerGame.TrophyData.Any(t => t.EarnedTrophies.Platinum > 0));
-
-        var platinumActiveRatio = activeGames.Count > 0
-            ? (double)platinumActiveCount / activeGames.Count
+        var platinumActiveRatio = bucket.ActiveGamesCount > 0
+            ? (double)bucket.PlatinumActiveCount / bucket.ActiveGamesCount
             : 0;
 
         var platformShare = BuildCategoryShare(gameHours, g => g.PlayerGame.Platform, hoursPlayedEstimate);
-
         var franchiseShare = BuildCategoryShare(gameHours, g => g.IGDBGame?.Franchises, hoursPlayedEstimate);
 
         var gameModeShare = BuildCategoryShare(
-        gameHours,
-        g =>
-        {
-            var modes = g.IGDBGame?.GameModes;
-
-            if (modes is null || modes.Count == 0) return null;
-
-            var hasSinglePlayer = false;
-            var hasMultiplayer = false;
-
-            foreach (var mode in modes)
+            gameHours,
+            g =>
             {
-                if (string.IsNullOrWhiteSpace(mode)) continue;
-                if (mode.Equals("Single player", StringComparison.OrdinalIgnoreCase)) hasSinglePlayer = true;
-                else hasMultiplayer = true;
-            }
+                var modes = g.IGDBGame?.GameModes;
 
-            return (hasSinglePlayer, hasMultiplayer) switch
-            {
-                (true, true) => ["Single player + Multiplayer"],
-                (true, false) => ["Single player only"],
-                (false, true) => ["Multiplayer only"],
-                (false, false) => null
-            };
-        },
-        hoursPlayedEstimate);
+                if (modes is null || modes.Count == 0) return null;
 
-        var gameTypeShare = BuildCategoryShare(gameHours, g => g.IGDBGame?.GameType, hoursPlayedEstimate);
+                var hasSinglePlayer = false;
+                var hasMultiplayer = false;
+
+                foreach (var mode in modes)
+                {
+                    if (string.IsNullOrWhiteSpace(mode)) continue;
+                    if (mode.Equals("Single player", StringComparison.OrdinalIgnoreCase)) hasSinglePlayer = true;
+                    else hasMultiplayer = true;
+                }
+
+                return (hasSinglePlayer, hasMultiplayer) switch
+                {
+                    (true, true) => ["Single player + Multiplayer"],
+                    (true, false) => ["Single player only"],
+                    (false, true) => ["Multiplayer only"],
+                    (false, false) => null
+                };
+            },
+            hoursPlayedEstimate);
+
         var genreShare = BuildCategoryShare(gameHours, g => g.IGDBGame?.Genres, hoursPlayedEstimate);
         var themeShare = BuildCategoryShare(gameHours, g => g.IGDBGame?.Themes, hoursPlayedEstimate);
         var developerShare = BuildCategoryShare(gameHours, g => g.IGDBGame?.Developers, hoursPlayedEstimate);
@@ -332,9 +397,9 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
         return new MonthlyAnalytic
         {
             Month = month,
-            ActiveGamesCount = activeGames.Count,
-            GamesStarted = gamesStarted,
-            GamesEnded = gamesEnded,
+            ActiveGamesCount = bucket.ActiveGamesCount,
+            GamesStarted = bucket.GamesStarted,
+            GamesEnded = bucket.GamesEnded,
             HoursPlayedEstimate = hoursPlayedEstimate,
             NewGameHoursShare = newGameHoursShare,
             LongTailHoursShare = longTailHoursShare,
@@ -342,7 +407,7 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
             Top3GamesHoursShare = top3GamesHoursShare,
             HoursConcentration = hoursConcentration,
             AverageTrophyProgress = averageTrophyProgress,
-            PlatinumActiveCount = platinumActiveCount,
+            PlatinumActiveCount = bucket.PlatinumActiveCount,
             PlatinumActiveRatio = platinumActiveRatio,
             PlatformShare = platformShare,
             FranchiseShare = franchiseShare,
@@ -372,25 +437,6 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
         if (activeMonthCount <= 0) return 0;
 
         return (game.PlayerGame.PlayHours ?? 0) / activeMonthCount;
-    }
-
-    private static double CalculateAverageTrophyProgress(List<EnrichedPlayerGame> activeGames)
-    {
-        double weightedSum = 0;
-        double totalHours = 0;
-
-        foreach (var game in activeGames)
-        {
-            var allocatedHours = EstimateMonthlyHours(game);
-            if (allocatedHours <= 0) continue;
-
-            var progress = GetTrophyProgress(game) / 100.0;
-
-            weightedSum += allocatedHours * progress;
-            totalHours += allocatedHours;
-        }
-
-        return totalHours > 0 ? weightedSum / totalHours : 0;
     }
 
     private static double GetTrophyProgress(EnrichedPlayerGame game)
@@ -490,88 +536,46 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
         return ss;
     }
 
-    private static double[] AnalyzeEras(FeatureMatrix m, IReadOnlyList<int> segStarts, IReadOnlyList<EnrichedPlayerGame> enrichedGames)
+    private static double[] AnalyzeEras(FeatureMatrix matrix, IReadOnlyList<int> segStarts)
     {
-        int n = m.Values.Length;
-        int d = m.FeatureNames.Count;
-        int K = segStarts.Count;
+        var monthCount = matrix.Values.Length;
+        var featureCount = matrix.FeatureNames.Count;
+        var eraCount = segStarts.Count;
+        var eraWithinSumSquares = new double[eraCount];
 
-        // Convert segment starts to [startIdx, endIdx) pairs.
-        var ranges = new (int Start, int End)[K];
-        for (int s = 0; s < K; s++)
+        for (var eraIndex = 0; eraIndex < eraCount; eraIndex++)
         {
-            int a = segStarts[s];
-            int b = (s < K - 1) ? segStarts[s + 1] : n;
-            ranges[s] = (a, b);
-        }
+            var start = segStarts[eraIndex];
+            var end = eraIndex < eraCount - 1 ? segStarts[eraIndex + 1] : monthCount;
+            var sumSquares = 0.0;
 
-        // Per-era within-SS.
-        var eraSS = new double[K];
-        for (int s = 0; s < K; s++)
-        {
-            var (a, b) = ranges[s];
-            double ss = 0;
-            for (int f = 0; f < d; f++)
+            for (var featureIndex = 0; featureIndex < featureCount; featureIndex++)
             {
-                double mean = 0;
-                for (int i = a; i < b; i++) mean += m.Values[i][f];
-                mean /= (b - a);
-                for (int i = a; i < b; i++)
+                var mean = 0.0;
+                for (var monthIndex = start; monthIndex < end; monthIndex++)
+                    mean += matrix.Values[monthIndex][featureIndex];
+
+                mean /= end - start;
+
+                for (var monthIndex = start; monthIndex < end; monthIndex++)
                 {
-                    double diff = m.Values[i][f] - mean;
-                    ss += diff * diff;
+                    var difference = matrix.Values[monthIndex][featureIndex] - mean;
+                    sumSquares += difference * difference;
                 }
             }
-            eraSS[s] = ss;
+
+            eraWithinSumSquares[eraIndex] = sumSquares;
         }
 
-        double totalWithin = eraSS.Sum();
+        var totalWithinSumSquares = eraWithinSumSquares.Sum();
+        var shares = new double[eraCount];
 
-        // Compute shares.
-        var shares = new double[K];
-        for (int s = 0; s < K; s++)
-            shares[s] = totalWithin > 1e-9 ? eraSS[s] / totalWithin : 0;
-
-        // Print.
-        Console.WriteLine();
-        Console.WriteLine("=== Per-era diagnostics ===");
-        Console.WriteLine();
-        Console.WriteLine($"{"Era",-4} {"Range",-18} {"Mo",-3} {"Games",-5} {"Hours",-10} {"WithinSS",-11} {"Share",-7}");
-        Console.WriteLine(new string('-', 72));
-
-        for (int s = 0; s < K; s++)
+        for (var i = 0; i < eraCount; i++)
         {
-            var (a, b) = ranges[s];
-            var startMonth = m.Months[a];
-            var endMonth = m.Months[b - 1];
-            int months = b - a;
-
-            var gamesInEra = enrichedGames
-                .Where(g =>
-                {
-                    var fp = g.PlayerGame?.FirstPlayed;
-                    if (fp is null) return false;
-                    var dt = fp.Value;
-                    return dt >= startMonth && dt < endMonth.AddMonths(1);
-                })
-                .ToList();
-
-            int gameCount = gamesInEra.Count;
-            double hours = gamesInEra.Sum(g => g.PlayerGame?.PlayHours ?? 0);
-
-            Console.WriteLine(
-                $"{s + 1,-4} " +
-                $"{startMonth:MM-yyyy}–{endMonth:MM-yyyy}   " +
-                $"{months,-4} " +
-                $"{gameCount,-6} " +
-                $"{hours,-9:F1} " +
-                $"{eraSS[s],-11:F3} " +
-                $"{shares[s],-7:P1}");
+            shares[i] = totalWithinSumSquares > 1e-9
+                ? eraWithinSumSquares[i] / totalWithinSumSquares
+                : 0;
         }
-
-        Console.WriteLine(new string('-', 72));
-        Console.WriteLine($"{"Total",-4} {"",-22} {"",-4} {"",-6} {"",-9} {totalWithin,-11:F3}");
-        Console.WriteLine();
 
         return shares;
     }
@@ -620,204 +624,234 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
         return boundaries.Where((_, idx) => !remove.Contains(idx)).ToList();
     }
 
-    private static List<EraAnalytics> CalculateEraAnalytics(Map map, List<EnrichedPlayerGame> enrichedGames, List<EnrichedPlayerGame> distinctGames)
+    private static List<EraAnalytics> CalculateEraAnalytics(
+        Map map,
+        List<EnrichedPlayerGame> enrichedGames,
+        List<EnrichedPlayerGame> distinctGames)
     {
-        var eraAnalytics = new List<EraAnalytics>();
+        var eraAnalytics = new List<EraAnalytics>(map.Eras.Count);
+
+        // This candidate set is identical for every era, so filter it once.
+        // Take(4) intentionally preserves the original input ordering.
+        var longTailGames = distinctGames
+            .Where(game =>
+                game.PlayerGame.FirstPlayed.HasValue &&
+                game.PlayerGame.LastPlayed.HasValue &&
+                (game.PlayerGame.LastPlayed.Value - game.PlayerGame.FirstPlayed.Value).TotalDays >= 365)
+            .Take(4)
+            .ToList();
 
         foreach (var era in map.Eras)
         {
-            var gamesStartedInEra = enrichedGames
-                .Where(g =>
-                    g.PlayerGame.FirstPlayed.HasValue &&
-                    g.PlayerGame.FirstPlayed.Value >= era.Start &&
-                    g.PlayerGame.FirstPlayed.Value < era.End)
-                .ToList();
+            var gamesStartedInEra = new List<EnrichedPlayerGame>();
+            var containedGames = new List<EnrichedPlayerGame>();
+            var completedGames = new List<EnrichedPlayerGame>();
+
+            var uniqueConceptIds = new HashSet<int>();
+            var gamesWithoutConceptId = 0;
+
+            var developers = new HashSet<string?>(StringComparer.OrdinalIgnoreCase);
+            var publishers = new HashSet<string?>(StringComparer.OrdinalIgnoreCase);
+            var franchises = new HashSet<string?>(StringComparer.OrdinalIgnoreCase);
+
+            var ps3GamesPlayed = 0;
+            var psVitaGamesPlayed = 0;
+            var ps4GamesPlayed = 0;
+            var ps5GamesPlayed = 0;
+
+            EnrichedPlayerGame? lastGameBefore = null;
+            DateTime? lastPlayedBefore = null;
+            EnrichedPlayerGame? firstGameAfter = null;
+            DateTime? firstPlayedAfter = null;
+
+            // Classify each enriched game once for this era. Several former LINQ
+            // pipelines independently scanned the same collection for these
+            // overlapping sets and their summary counts.
+            foreach (var game in enrichedGames)
+            {
+                var playerGame = game.PlayerGame;
+                var firstPlayed = playerGame.FirstPlayed;
+                var lastPlayed = playerGame.LastPlayed;
+
+                if (firstPlayed.HasValue)
+                {
+                    var firstDate = firstPlayed.Value;
+
+                    if (firstDate >= era.Start && firstDate < era.End)
+                        gamesStartedInEra.Add(game);
+
+                    // Retain the first item on equal dates, matching OrderBy(...)
+                    // followed by FirstOrDefault().
+                    if (firstDate >= era.End &&
+                        (!firstPlayedAfter.HasValue || firstDate < firstPlayedAfter.Value))
+                    {
+                        firstPlayedAfter = firstDate;
+                        firstGameAfter = game;
+                    }
+                }
+
+                if (lastPlayed.HasValue)
+                {
+                    var lastDate = lastPlayed.Value;
+
+                    if (lastDate < era.Start &&
+                        (!lastPlayedBefore.HasValue || lastDate > lastPlayedBefore.Value))
+                    {
+                        lastPlayedBefore = lastDate;
+                        lastGameBefore = game;
+                    }
+
+                    if (lastDate >= era.Start && lastDate < era.End)
+                    {
+                        if (playerGame.Platform?.Contains("PS3", StringComparison.OrdinalIgnoreCase) ?? false)
+                            ps3GamesPlayed++;
+
+                        if (playerGame.Platform?.Contains("PSVITA", StringComparison.OrdinalIgnoreCase) ?? false)
+                            psVitaGamesPlayed++;
+                    }
+                }
+
+                if (firstPlayed.HasValue && lastPlayed.HasValue)
+                {
+                    var firstDate = firstPlayed.Value;
+                    var lastDate = lastPlayed.Value;
+
+                    if (firstDate >= era.Start && lastDate < era.End)
+                    {
+                        containedGames.Add(game);
+
+                        if (playerGame.ConceptId.HasValue)
+                            uniqueConceptIds.Add(playerGame.ConceptId.Value);
+                        else
+                            gamesWithoutConceptId++;
+                    }
+
+                    if (firstDate < era.End && lastDate >= era.Start)
+                    {
+                        if (playerGame.Platform?.Contains("PS4", StringComparison.OrdinalIgnoreCase) ?? false)
+                            ps4GamesPlayed++;
+
+                        if (playerGame.Platform?.Contains("PS5", StringComparison.OrdinalIgnoreCase) ?? false)
+                            ps5GamesPlayed++;
+
+                        var igdbGame = game.IGDBGame;
+                        AddCategories(developers, igdbGame?.Developers);
+                        AddCategories(publishers, igdbGame?.Publishers);
+                        AddCategories(franchises, igdbGame?.Franchises);
+                    }
+                }
+
+                if (playerGame.TrophyData is { Count: > 0 } &&
+                    playerGame.TrophyData.Any(trophy =>
+                        (trophy.Progress >= 100 || trophy.EarnedTrophies.Platinum > 0) &&
+                        trophy.LastTrophyEarned.HasValue &&
+                        trophy.LastTrophyEarned.Value >= era.Start &&
+                        trophy.LastTrophyEarned.Value < era.End))
+                {
+                    completedGames.Add(game);
+                }
+            }
 
             var mergedGamesStarted = EnrichedGameHelper.MergeByConceptId(gamesStartedInEra);
-
-            var containedGames = enrichedGames
-                .Where(g =>
-                    g.PlayerGame.FirstPlayed.HasValue &&
-                    g.PlayerGame.LastPlayed.HasValue &&
-                    g.PlayerGame.FirstPlayed.Value >= era.Start &&
-                    g.PlayerGame.LastPlayed.Value < era.End)
-                .ToList();
-
-            var overlappedGames = enrichedGames
-                .Where(g =>
-                    g.PlayerGame.FirstPlayed.HasValue &&
-                    g.PlayerGame.LastPlayed.HasValue &&
-                    g.PlayerGame.FirstPlayed.Value < era.End &&
-                    g.PlayerGame.LastPlayed.Value >= era.Start)
-                .ToList();
-
-            var longTailGames = distinctGames
-                .Where(g =>
-                g.PlayerGame.FirstPlayed.HasValue &&
-                g.PlayerGame.LastPlayed.HasValue &&
-                (g.PlayerGame.LastPlayed.Value - g.PlayerGame.FirstPlayed.Value).TotalDays >= 365)
-                .Take(4)
-                .ToList();
-
             var longTailStarts = longTailGames
-                .Where(g =>
-                    g.PlayerGame.FirstPlayed!.Value >= era.Start &&
-                    g.PlayerGame.FirstPlayed.Value < era.End)
+                .Where(game =>
+                    game.PlayerGame.FirstPlayed!.Value >= era.Start &&
+                    game.PlayerGame.FirstPlayed.Value < era.End)
                 .ToList();
-
             var longTailEnds = longTailGames
-                .Where(g =>
-                    g.PlayerGame.LastPlayed!.Value <= DateTime.Now.AddDays(-60) &&
-                    g.PlayerGame.LastPlayed!.Value >= era.Start &&
-                    g.PlayerGame.LastPlayed.Value < era.End)
+                .Where(game =>
+                    game.PlayerGame.LastPlayed!.Value <= DateTime.Now.AddDays(-60) &&
+                    game.PlayerGame.LastPlayed!.Value >= era.Start &&
+                    game.PlayerGame.LastPlayed.Value < era.End)
                 .ToList();
 
-            var ea = new EraAnalytics
+            var eraAnalyticsItem = new EraAnalytics
             {
                 Start = era.Start,
                 End = era.End,
                 MergedGamesStarted = mergedGamesStarted,
                 TotalGamesPlayed = containedGames.Count,
-                UniqueGamesPlayed = EnrichedGameHelper.MergeByConceptId(containedGames).Count,
-                TotalHoursPlayed = gamesStartedInEra.Sum(g => g.PlayerGame.PlayHours!.Value),
+                UniqueGamesPlayed = uniqueConceptIds.Count + gamesWithoutConceptId,
+                TotalHoursPlayed = gamesStartedInEra.Sum(game => game.PlayerGame.PlayHours!.Value),
                 TotalSessionsPlayed = containedGames
-                    .Where(g => g.PlayerGame.PlayCount.HasValue)
-                    .Sum(g => g.PlayerGame.PlayCount!.Value),
-
-                MedianHoursPerGame = PSNAnalyticsService.CalculateMedian(containedGames.Select(g => g.PlayerGame.PlayHours!.Value))
+                    .Where(game => game.PlayerGame.PlayCount.HasValue)
+                    .Sum(game => game.PlayerGame.PlayCount!.Value),
+                MedianHoursPerGame = MapPlayerAnalyticsService.CalculateMedian(
+                    containedGames.Select(game => game.PlayerGame.PlayHours!.Value)),
+                PS3GamesPlayed = ps3GamesPlayed,
+                PSVitaGamesPlayed = psVitaGamesPlayed,
+                PS4GamesPlayed = ps4GamesPlayed,
+                PS5GamesPlayed = ps5GamesPlayed,
+                CompletedGames = [.. completedGames
+                    .OrderBy(game => game.PlayerGame.TrophyData.FirstOrDefault()!.LastTrophyEarned)],
+                LongTailStarts = longTailStarts,
+                LongTailEnds = longTailEnds,
             };
 
-            ea.AverageSessionLength = ea.TotalSessionsPlayed > 0
-                ? ea.TotalHoursPlayed / ea.TotalSessionsPlayed
+            eraAnalyticsItem.AverageSessionLength = eraAnalyticsItem.TotalSessionsPlayed > 0
+                ? eraAnalyticsItem.TotalHoursPlayed / eraAnalyticsItem.TotalSessionsPlayed
                 : 0;
 
-            ea.HoursPerMonth = era.MonthCount > 0
-                ? ea.TotalHoursPlayed / era.MonthCount
+            eraAnalyticsItem.HoursPerMonth = era.MonthCount > 0
+                ? eraAnalyticsItem.TotalHoursPlayed / era.MonthCount
                 : 0;
 
-            ea.PS3GamesPlayed = overlappedGames.Count(
-                g => g.PlayerGame.Platform?.Contains("PS3", StringComparison.OrdinalIgnoreCase) ?? false);
+            eraAnalyticsItem.IGDBAnalytics = MapIGDBAnalyticsService.CalculateEraAnalytics(
+                gamesStartedInEra,
+                franchiseCount: franchises.Count,
+                developerCount: developers.Count,
+                publisherCount: publishers.Count);
 
-            ea.PSVitaGamesPlayed = overlappedGames.Count(
-                g => g.PlayerGame.Platform?.Contains("PSVITA", StringComparison.OrdinalIgnoreCase) ?? false);
-
-            ea.PS4GamesPlayed = overlappedGames.Count(
-                g => g.PlayerGame.Platform?.Contains("PS4", StringComparison.OrdinalIgnoreCase) ?? false);
-
-            ea.PS5GamesPlayed = overlappedGames.Count(
-                g => g.PlayerGame.Platform?.Contains("PS5", StringComparison.OrdinalIgnoreCase) ?? false);
-
-            ea.IGDBAnalytics.Summary.GenreCount = overlappedGames
-                    .SelectMany(g => g.IGDBGame?.Genres ?? [])
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Count();
-
-            ea.IGDBAnalytics.Summary.ThemeCount = overlappedGames
-                    .SelectMany(g => g.IGDBGame?.Themes ?? [])
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Count();
-
-            ea.IGDBAnalytics.Summary.DeveloperCount = overlappedGames
-                    .SelectMany(g => g.IGDBGame?.Developers ?? [])
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Count();
-
-            ea.IGDBAnalytics.Summary.PublisherCount = overlappedGames
-                    .SelectMany(g => g.IGDBGame?.Publishers ?? [])
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Count();
-
-            ea.IGDBAnalytics.Summary.FranchiseCount = overlappedGames
-                    .SelectMany(g => g.IGDBGame?.Franchises ?? [])
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Count();
-
-            ea.IGDBAnalytics ??= new();
-            ea.IGDBAnalytics.FranchiseAnalytics = IGDBAnalyticsService.CalculateFranchiseAnalytics(gamesStartedInEra, ea.IGDBAnalytics.Summary.FranchiseCount);
-            ea.IGDBAnalytics.GameModeAnalytics = IGDBAnalyticsService.CalculateGameModeAnalytics(gamesStartedInEra);
-            ea.IGDBAnalytics.GenreAnalytics = IGDBAnalyticsService.CalculateGenreAnalytics(gamesStartedInEra);
-            ea.IGDBAnalytics.ThemeAnalytics = IGDBAnalyticsService.CalculateThemeAnalytics(gamesStartedInEra);
-            ea.IGDBAnalytics.DeveloperAnalytics = IGDBAnalyticsService.CalculateDeveloperAnalytics(gamesStartedInEra, ea.IGDBAnalytics.Summary.DeveloperCount);
-            ea.IGDBAnalytics.PublisherAnalytics = IGDBAnalyticsService.CalculatePublisherAnalytics(gamesStartedInEra, ea.IGDBAnalytics.Summary.PublisherCount);
-            ea.IGDBAnalytics.AgeRatingAnalytics = IGDBAnalyticsService.CalculateAgeRatingAnalytics(gamesStartedInEra);
-            ea.IGDBAnalytics.ReleaseDateAnalytics = IGDBAnalyticsService.CalculateReleaseDateAnalytics(gamesStartedInEra);
-            ea.IGDBAnalytics.ReviewRatingAnalytics = IGDBAnalyticsService.CalculateReviewRatingAnalytics(gamesStartedInEra, maxGamesPerTier: 10);
-
-            // Last game before era (by LastPlayed).
-            var lastGameBefore = enrichedGames
-                .Where(g =>
-                    g.PlayerGame.LastPlayed.HasValue &&
-                    g.PlayerGame.LastPlayed.Value < era.Start)
-                .OrderByDescending(g => g.PlayerGame.LastPlayed)
-                .FirstOrDefault();
-
-            // First game after era (by FirstPlayed).
-            var firstGameAfter = enrichedGames
-                .Where(g =>
-                    g.PlayerGame.FirstPlayed.HasValue &&
-                    g.PlayerGame.FirstPlayed.Value >= era.End)
-                .OrderBy(g => g.PlayerGame.FirstPlayed)
-                .FirstOrDefault();
-
-            // Build the drought detection set.
-            var gamesForDroughtDetection = new List<EnrichedPlayerGame>();
+            var gamesForDroughtDetection = new List<EnrichedPlayerGame>(gamesStartedInEra.Count + 2);
             if (lastGameBefore is not null) gamesForDroughtDetection.Add(lastGameBefore);
             gamesForDroughtDetection.AddRange(gamesStartedInEra);
             if (firstGameAfter is not null) gamesForDroughtDetection.Add(firstGameAfter);
 
-            // Run the drought detector, then filter to droughts that started in this era.
-            var newGameDrought = PSNAnalyticsService
+            var newGameDrought = MapPlayerAnalyticsService
                 .CalculateNewGameDroughts(gamesForDroughtDetection)
-                .Where(d => d.StartDate >= era.Start && d.StartDate < era.End)
-                .OrderByDescending(d => d.DurationDays)
+                .Where(drought => drought.StartDate >= era.Start && drought.StartDate < era.End)
+                .OrderByDescending(drought => drought.DurationDays)
                 .FirstOrDefault();
 
             if (newGameDrought is not null)
-                ea.NewGameDroughts = newGameDrought;
+                eraAnalyticsItem.NewGameDroughts = newGameDrought;
 
-            ea.CompletedGames = [.. enrichedGames
-                .Where(g =>
-                    g.PlayerGame.TrophyData is { Count: > 0 } &&
-                    g.PlayerGame.TrophyData.FirstOrDefault(t =>
-                        (t.Progress >= 100 || t.EarnedTrophies.Platinum > 0) &&
-                        t.LastTrophyEarned.HasValue &&
-                        t.LastTrophyEarned.Value >= era.Start &&
-                        t.LastTrophyEarned.Value < era.End) is not null)
-                .OrderBy(g => g.PlayerGame.TrophyData.FirstOrDefault()!.LastTrophyEarned)];
+            eraAnalyticsItem.MostPlayedGames = MapPlayerAnalyticsService.CalculateMostPlayedGames(mergedGamesStarted);
+            eraAnalyticsItem.AbandonedGames = MapPlayerAnalyticsService.CalculateAbandonedGames(gamesStartedInEra);
+            eraAnalyticsItem.SingleDayGames = MapPlayerAnalyticsService.CalculateSingleDayGames(gamesStartedInEra);
 
-            // ── Curated lists ─────────────────────────────────────────
-            ea.MostPlayedGames = PSNAnalyticsService.CalculateMostPlayedGames(mergedGamesStarted);
-            ea.LongTailStarts = longTailStarts;
-            ea.LongTailEnds = longTailEnds;
-            ea.AbandonedGames = PSNAnalyticsService.CalculateAbandonedGames(gamesStartedInEra);
-            ea.SingleDayGames = PSNAnalyticsService.CalculateSingleDayGames(gamesStartedInEra);
-
-            eraAnalytics.Add(ea);
+            eraAnalytics.Add(eraAnalyticsItem);
         }
 
 #if DEBUG
+        try
         {
-            try
-            {
-                var json = System.Text.Json.JsonSerializer.Serialize(
-                    eraAnalytics,
-                    new System.Text.Json.JsonSerializerOptions
-                    {
-                        WriteIndented = true,
-                        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-                    });
+            var json = System.Text.Json.JsonSerializer.Serialize(
+                eraAnalytics,
+                new System.Text.Json.JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+                });
 
-                var path = Path.Combine(Directory.GetCurrentDirectory(), "era_analytics.json");
-                File.WriteAllText(path, json);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Failed to write era analytics: {ex.Message}");
-            }
+            var path = Path.Combine(Directory.GetCurrentDirectory(), "era_analytics.json");
+            File.WriteAllText(path, json);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Failed to write era analytics: {ex.Message}");
         }
 #endif
 
         return eraAnalytics;
+    }
+
+    private static void AddCategories(HashSet<string?> target, List<string>? categories)
+    {
+        if (categories is null) return;
+
+        foreach (var category in categories)
+            target.Add(category);
     }
 
     private static async Task<Map> PopulateMapAsync(

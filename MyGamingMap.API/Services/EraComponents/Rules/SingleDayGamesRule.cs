@@ -13,7 +13,7 @@ public sealed class SingleDayGamesRule : IEraComponentRule
 
     private const int NearMissMaxSpanDays = 5;
 
-    private const string Title = "One and done";
+    private const string Title = "One and Done";
     private const string Description = "You knocked these games out in a single day.";
 
     public bool IsEligible(EraAnalytics era) => era.SingleDayGames.Count > 0;
@@ -80,7 +80,9 @@ public sealed class SingleDayGamesRule : IEraComponentRule
         return new CalloutComponent
         {
             Title = Title,
-            Description = Description,
+            Description = all.Count == 1
+                ? "You managed to finish this game in a single day. Not bad!"
+                : Description,
             Entries = entries,
         };
     }
@@ -89,7 +91,6 @@ public sealed class SingleDayGamesRule : IEraComponentRule
     {
         var ordered = all
             .OrderBy(g => g.PlayerGame.PlayHours ?? double.MaxValue)
-            .Take(GridMax)
             .ToList();
 
         return new GridComponent
@@ -106,7 +107,13 @@ public sealed class SingleDayGamesRule : IEraComponentRule
             {
                 Label = FormatPlayHours(g.PlayerGame.PlayHours),
                 Value = Math.Floor(g.PlayerGame.PlayHours ?? 0),
-                Unit = "",
+                Unit = Math.Floor(g.PlayerGame.PlayHours ?? 0) > 1 ? "hours" : "hour",
+            },
+            new Stat
+            {
+                Label = FormatCalloutDate(g.PlayerGame.FirstPlayed!.Value),
+                Value = 0,
+                Unit = "day",
             }
         ];
 
@@ -124,7 +131,7 @@ public sealed class SingleDayGamesRule : IEraComponentRule
             {
                 Label = FormatPlayHours(g.PlayerGame.PlayHours),
                 Value = Math.Floor(g.PlayerGame.PlayHours ?? 0),
-                Unit = "",
+                Unit = g.PlayerGame.PlayHours > 1 ? "hours" : "hour",
             },
             PlatinumEarned = trophies.Sum(t => t.EarnedTrophies.Platinum) > 0,
             HundredPercentEarned = trophies.Any(t => t.Progress >= 100),
@@ -146,6 +153,20 @@ public sealed class SingleDayGamesRule : IEraComponentRule
             (_, 0) => $"{hours} hours",
             _ => $"{hours} hours {minutes} mins",
         };
+    }
+
+    private static string FormatCalloutDate(DateTime date)
+    {
+        var suffix = date.Day switch
+        {
+            11 or 12 or 13 => "th",
+            _ when date.Day % 10 == 1 => "st",
+            _ when date.Day % 10 == 2 => "nd",
+            _ when date.Day % 10 == 3 => "rd",
+            _ => "th",
+        };
+
+        return $"{date.Day}{suffix} {date:MMM yyyy}";
     }
 
     // ── Quiz ────────────────────────────────────────────────────────────────

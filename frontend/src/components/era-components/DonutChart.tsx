@@ -1,6 +1,7 @@
 import { Box, Flex, Text } from "@chakra-ui/react"
 import { Chart, useChart } from "@chakra-ui/charts"
 import { PieChart, Pie, Sector, Tooltip } from "recharts"
+import { useEffect, useState } from "react"
 
 export type ChartEntry = {
     label: string
@@ -12,13 +13,16 @@ export type ChartEntry = {
 export type DonutChartProps = {
     entries: ChartEntry[]
     isActive: boolean
+    isCompleted: boolean
+    onComplete: () => void
 }
 
 function getChartColor(label: string, index: number) {
     const l = label.toLowerCase()
 
     // Platforms
-    if (l.includes("ps3")) return "#202020" // Grey
+    if (l.includes("ps3")) return "#303030" // Grey
+    if (l.includes("ps vita")) return "#707070" // Grey
     if (l.includes("ps4")) return "var(--chakra-colors-brand-blue)" // Brand Blue
     if (l.includes("ps5")) return "#f8f8f8" // Off-white
 
@@ -40,7 +44,24 @@ function getChartColor(label: string, index: number) {
     return `var(--chakra-colors-${palette[index % palette.length].replace('.', '-')})`
 }
 
-export function DonutChart({ entries, isActive = true }: DonutChartProps) {
+export function DonutChart({
+    entries,
+    isActive = true,
+    isCompleted,
+    onComplete
+}: DonutChartProps) {
+    const [animationStarted, setAnimationStarted] = useState(false)
+
+    useEffect(() => {
+        if (!isActive) setAnimationStarted(false)
+    }, [isActive])
+
+    useEffect(() => {
+        if (isActive && !isCompleted && entries?.length) {
+            onComplete()
+        }
+    }, [isActive, isCompleted, entries?.length, onComplete])
+
     const data = (entries || []).map((entry, index) => ({
         ...entry,
         // If the backend provided a color, use it. Otherwise, use our custom mapper.
@@ -61,7 +82,7 @@ export function DonutChart({ entries, isActive = true }: DonutChartProps) {
             w="100%"
             color="fg"
         >
-            <Box boxSize="280px" flexShrink={0}>
+            <Box boxSize="280px" flexShrink={0} opacity={animationStarted ? 1 : 0} transition="opacity 0.1s ease">
                 <Chart.Root chart={chart} h="100%" w="100%">
                     <PieChart responsive >
                         <Pie
@@ -75,8 +96,11 @@ export function DonutChart({ entries, isActive = true }: DonutChartProps) {
                             stroke="var(--chakra-colors-border)"
                             strokeWidth={1}
                             paddingAngle={0.5} // Adds a small gap between slices
+                                isAnimationActive={isActive}
+
                             animationDuration={800}
                             animationBegin={0}
+                            onAnimationStart={() => setAnimationStarted(true)}
                             shape={(props) => (
                                 <Sector
                                     {...props}

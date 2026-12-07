@@ -123,7 +123,8 @@ public sealed class TopGamesRule : IEraComponentRule
                     ImageUrl = mpg.Game.IGDBGame?.CoverId, // Added ImageUrl
                     Stats =
                     [
-                        new Stat { Value = Math.Round(hours), Unit = "hours" }
+                        new Stat { Value = Math.Round(hours), Unit = hours > 1 ? "hours" : "hour" },
+                        new Stat { Value = mpg.Game.PlayerGame.PlayCount ?? 0, Unit = (mpg.Game.PlayerGame.PlayCount ?? 0) > 1 ? "sessions" : "session" }
                     ],
                     Platforms = [.. mpg.Game.PlayerGame.Platform
                         .Split(',', StringSplitOptions.RemoveEmptyEntries)
@@ -136,7 +137,7 @@ public sealed class TopGamesRule : IEraComponentRule
         return new CalloutComponent
         {
             Title = "The games that defined this era.",
-            Description = "Your most played games",
+            Description = "Your most played games.",
             Entries = entries,
         };
     }
@@ -159,8 +160,8 @@ public sealed class TopGamesRule : IEraComponentRule
                     ImageUrl = mpg.Game.IGDBGame?.CoverId,
                     Stats =
                     [
-                        new Stat { Value = Math.Floor(hours), Unit = "hours" },
-                        new Stat { Value = sessions, Unit = "sessions" }
+                        new Stat { Value = Math.Floor(hours), Unit = hours > 1 ? "hours" : "hour" },
+                        new Stat { Value = sessions, Unit = sessions > 1 ? "sessions" : "session" }
                     ],
                     Share = total > 0 ? hours / total : null,
                     Platforms = [.. mpg.Game.PlayerGame.Platform
