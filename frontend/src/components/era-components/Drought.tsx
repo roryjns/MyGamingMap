@@ -1,16 +1,10 @@
 import { Box, Flex, Text, useBreakpointValue } from "@chakra-ui/react"
-import { useEffect, useState } from "react"
-import { GameCard, type Stat } from "../ui/GameCard"
-
-type DroughtEntry = {
-    label: string
-    imageUrl?: string | null
-    stats: Stat[]
-    platforms?: string[]
-}
+import { useState } from "react"
+import { GameCard } from "../ui/GameCard"
+import type { CalloutEntry } from "../../types/analytics"
 
 type DroughtProps = {
-    entries: DroughtEntry[]
+    entries: CalloutEntry[]
     durationLabel: string
     isActive: boolean
     isCompleted: boolean
@@ -30,12 +24,6 @@ export function Drought({
     const [revealedCount, setRevealedCount] = useState(0)
 
     const displayedRevealedCount = isCompleted ? 2 : revealedCount
-
-    useEffect(() => {
-        if (!isActive && !isCompleted) {
-            setRevealedCount(0)
-        }
-    }, [isActive, isCompleted])
 
     if (!entries || entries.length < 2) {
         return <Text color="gray.500">Not enough data to display.</Text>

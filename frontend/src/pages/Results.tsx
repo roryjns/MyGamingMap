@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react"
 import { Flex, Spinner, Box, Text } from "@chakra-ui/react"
 import type { useEraProgress } from "../hooks/useEraProgress"
 import type { useComponentProgress } from "../hooks/useComponentProgress"
+import type { AnalyticsResponse } from "../types/analytics"
 
 const Map = lazy(() =>
     import("../components/Map").then(({ Map }) => ({ default: Map }))
@@ -23,7 +24,7 @@ export default function Results({
     eraProgress,
     componentProgress
 }: {
-    analytics: any
+    analytics: AnalyticsResponse | null
     isSearching: boolean
     searchError: string
     activeTab: string
@@ -65,7 +66,7 @@ export default function Results({
                     </Flex>
                 }
             >
-                {activeTab === "map" && (
+                {activeTab === "map" && analytics.map && (
                     <Map
                         eras={analytics.map.eras}
                         isCompleted={isCompleted}
@@ -80,7 +81,7 @@ export default function Results({
                     <HallOfFame />
                 )}
 
-                {activeTab === "tier-list" && (
+                {activeTab === "tier-list" && analytics.tierList && (
                     <TierList
                         ratingTiers={analytics.tierList.ratingTiers}
                         averageReviewRating={analytics.tierList.averageReviewRating}

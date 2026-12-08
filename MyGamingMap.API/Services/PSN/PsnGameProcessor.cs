@@ -222,6 +222,15 @@ public sealed class PsnGameProcessor
     /// </summary>
     public IReadOnlyList<PlayerGame> Complete(
         PsnGameProcessingContext context,
+        IReadOnlyCollection<PsnSpecificTitleTrophy> specificTitleTrophies) =>
+        CompleteWithStatistics(context, specificTitleTrophies).Games;
+
+    /// <summary>
+    /// Completes processing and returns both the final games and a breakdown
+    /// of how play-history and trophy-history records were combined.
+    /// </summary>
+    public PsnGameProcessingResult CompleteWithStatistics(
+        PsnGameProcessingContext context,
         IReadOnlyCollection<PsnSpecificTitleTrophy> specificTitleTrophies)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -260,6 +269,9 @@ public sealed class PsnGameProcessor
         }
 
         var lowPlaytimeGamesRemoved = 0;
+        var additionalTrophySetsAttached = 0;
+        var unmatchedGamesMatchedBySpecificLookup = 0;
+        var unmatchedPlayOnlyGamesRetained = 0;
 
         foreach (var game in context.UnmatchedPlayedGames)
         {
@@ -270,6 +282,8 @@ public sealed class PsnGameProcessor
             {
                 trophyMatches = summaries;
             }
+
+            additionalTrophySetsAttached += trophyMatches.Count;
 
             foreach (var trophy in trophyMatches)
             {
@@ -285,6 +299,15 @@ public sealed class PsnGameProcessor
             {
                 lowPlaytimeGamesRemoved++;
                 continue;
+            }
+
+            if (trophyMatches.Count > 0)
+            {
+                unmatchedGamesMatchedBySpecificLookup++;
+            }
+            else
+            {
+                unmatchedPlayOnlyGamesRetained++;
             }
 
             game.TrophyData = NormaliseTrophyData(trophyMatches);
@@ -321,6 +344,8 @@ public sealed class PsnGameProcessor
         var beforeDuplicateMerge = mergedGames.Count;
         mergedGames = MergeGamesWithSameTrophies(mergedGames);
         var duplicateGamesMerged = beforeDuplicateMerge - mergedGames.Count;
+        var playHistoryGamesAfterDuplicateMerge = mergedGames.Count;
+        var trophyOnlyGamesAdded = trophyOnlyGames.Count;
 
         foreach (var trophy in trophyOnlyGames)
         {
@@ -343,10 +368,23 @@ public sealed class PsnGameProcessor
         // The original JavaScript sort treats a null firstPlayed date as the
         // Unix epoch (new Date(null) === 0). DateTime.MinValue preserves that
         // ordering, with lastPlayed acting as the tie-breaker.
-        return mergedGames
+        var finalGames = mergedGames
             .OrderBy(game => game.FirstPlayed ?? DateTime.MinValue)
             .ThenBy(game => game.LastPlayed ?? DateTime.MinValue)
             .ToArray();
+
+        return new PsnGameProcessingResult(
+            context,
+            finalGames,
+            specificTitleTrophies.Count,
+            additionalTrophySetsAttached,
+            unmatchedGamesMatchedBySpecificLookup,
+            unmatchedPlayOnlyGamesRetained,
+            lowPlaytimeGamesRemoved,
+            lowProgressTrophyOnlyRemoved,
+            duplicateGamesMerged,
+            trophyOnlyGamesAdded,
+            playHistoryGamesAfterDuplicateMerge);
     }
 
     private static List<PlayerGame> MergeGamesWithSameTrophies(

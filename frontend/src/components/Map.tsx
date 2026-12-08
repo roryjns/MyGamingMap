@@ -1,23 +1,7 @@
 import { Box, Button, Heading, Text, useBreakpointValue } from "@chakra-ui/react"
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { EraView } from "./ui/EraView"
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
 import { useComponentProgress } from "../hooks/useComponentProgress"
-
-export type Era = {
-    start: string
-    end: string
-    gamesPerMonth: number
-    label: string
-    summary: string
-    components: EraComponent[]
-}
-
-export type EraComponent = {
-    type: string
-    title: string
-    description: string
-    entries: any
-}
+import type { Era } from "../types/analytics"
 
 type MapProps = {
     eras?: Era[]
@@ -35,6 +19,11 @@ type Node = {
     radius: number
     color: string
 }
+
+const loadEraView = () => import("./ui/EraView")
+const EraView = lazy(() =>
+    loadEraView().then((module) => ({ default: module.EraView }))
+)
 
 const VIEWBOX_WIDTH_LANDSCAPE = 2000
 const VIEWBOX_WIDTH_PORTRAIT = 400
@@ -219,13 +208,10 @@ export function Map({
         [nodes, isUnlocked]
     )
 
-    // Fade the map in on initial display and every time the map view is restored.
-    // Fade the map in on initial display and whenever returning from an era.
-    useLayoutEffect(() => {
+    // Fade the map in on initial display and whenever the map view is restored.
+    // closeEra and the popstate handler hide it before clearing selectedEra.
+    useEffect(() => {
         if (selectedEra) return
-
-        // Hide the map before the browser paints the restored view.
-        setMapVisible(false)
 
         let secondRaf = 0
 
@@ -361,6 +347,9 @@ export function Map({
             `matrix(${zoom}, 0, 0, ${zoom}, ${translateX}, ${translateY})`
         )
 
+        // Start loading the era viewer while the map zoom animation runs.
+        void loadEraView().catch(() => undefined)
+
         setSelectedEra({ index, x: x, y: y })
         setIsZooming(true)
 
@@ -373,15 +362,15 @@ export function Map({
         const index = nodes.findIndex((node) => node.era.start === newlyUnlockedEra) - 1
 
         if (index < 0) {
-            setStampAnimation(true)
-            return
+            const frame = requestAnimationFrame(() => setStampAnimation(true))
+            return () => cancelAnimationFrame(frame)
         }
 
         const path = animatedEdgeRefs.current[index]
 
         if (!path) {
-            setStampAnimation(true)
-            return
+            const frame = requestAnimationFrame(() => setStampAnimation(true))
+            return () => cancelAnimationFrame(frame)
         }
 
         const duration = 1200
@@ -466,6 +455,7 @@ export function Map({
 
     const eraView = selectedEra ? (
         <EraView
+            key={eras[selectedEra.index].start}
             era={eras[selectedEra.index]}
             eraIndex={selectedEra.index}
             totalEras={eras.length}
@@ -674,7 +664,9 @@ export function Map({
 
             {selectedEra && !isZooming && (
                 <Box gridArea="content">
-                    {eraView}
+                    <Suspense fallback={<Box w="full" minH="27rem" />}>
+                        {eraView}
+                    </Suspense>
                 </Box>
             )}
         </Box>

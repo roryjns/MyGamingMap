@@ -1,5 +1,5 @@
 import { Box, Flex, Text, Image } from "@chakra-ui/react"
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { FaTrophy, FaCircleCheck, FaCalendarDays } from "react-icons/fa6"
 import ps3Logo from "../../assets/PS3 Logo.png"
 import psVitaLogo from "../../assets/PSVITA Logo.png"
@@ -14,11 +14,17 @@ type GridCardProps = {
     stat?: Stat | null
     platinumEarned?: boolean | null
     hundredPercentEarned?: boolean | null
-    color?: string | "brand.yellow"
+    color?: string
 }
 
 export function GridCard({ label, imageUrl, platform, platinumEarned, hundredPercentEarned, stat, color }: GridCardProps) {
-    const [imageSrc, setImageSrc] = useState<string | null>(null)
+    const [fallbackImageUrl, setFallbackImageUrl] = useState<string | null>(null)
+    const primaryImageSrc = imageUrl
+        ? imageUrl.startsWith("https")
+            ? `https://wsrv.nl/?url=${encodeURIComponent(imageUrl)}&w=540&output=webp`
+            : `https://images.igdb.com/igdb/image/upload/t_720p/${imageUrl}.jpg`
+        : null
+    const imageSrc = fallbackImageUrl === imageUrl ? imageUrl : primaryImageSrc
 
     const getStatIcon = (stat: Stat) => {
         const haystack = `${stat.label ?? ""} ${stat.unit ?? ""}`.toLowerCase()
@@ -26,16 +32,6 @@ export function GridCard({ label, imageUrl, platform, platinumEarned, hundredPer
         if (haystack.includes("day")) return <FaCalendarDays size={14} />
         return null
     }
-
-    useEffect(() => {
-        if (!imageUrl) return
-
-        if (imageUrl.startsWith("https")) {
-            setImageSrc(`https://wsrv.nl/?url=${encodeURIComponent(imageUrl)}&w=540&output=webp`)
-        } else {
-            setImageSrc(`https://images.igdb.com/igdb/image/upload/t_720p/${imageUrl}.jpg`)
-        }
-    }, [imageUrl])
 
     const getPlatformLogo = (platform: string) => {
         if (platform === "PS3") return <Image src={ps3Logo} alt="PS3" w="100%" h="100%" objectFit="contain" />
@@ -45,6 +41,7 @@ export function GridCard({ label, imageUrl, platform, platinumEarned, hundredPer
         return null
     }
 
+    const statIcon = stat ? getStatIcon(stat) : null
     const hasIcons = platinumEarned || hundredPercentEarned
 
     return (
@@ -80,8 +77,8 @@ export function GridCard({ label, imageUrl, platform, platinumEarned, hundredPer
                         objectFit="cover"
                         loading="lazy"
                         onError={() => {
-                            if (imageUrl && !imageSrc?.includes("image.api.playstation.com")) {
-                                setImageSrc(imageUrl)
+                            if (imageUrl && imageSrc !== imageUrl && !imageSrc?.includes("image.api.playstation.com")) {
+                                setFallbackImageUrl(imageUrl)
                             }
                         }}
                     />
@@ -151,9 +148,9 @@ export function GridCard({ label, imageUrl, platform, platinumEarned, hundredPer
 
                     {stat && (
                         <Flex align="center" gap={1} fontSize="sm" color="gray.300">
-                            {getStatIcon(stat) && (
+                            {statIcon && (
                                 <Box color="gray.400" pr={0.5} flexShrink={0}>
-                                    {getStatIcon(stat)}
+                                    {statIcon}
                                 </Box>
                             )}
                             <Text color="gray.400" pr={hasIcons ? 10 : 0}>

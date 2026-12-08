@@ -1,21 +1,31 @@
 
 import {
-    Button, Flex, Heading, Text, Box, Carousel, IconButton,
+    Button, Flex, Heading, Text, Box, Carousel, IconButton, Spinner,
     useBreakpointValue,
 } from "@chakra-ui/react"
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
-import type { Era, EraComponent } from "../Map"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
+import type { Era, EraComponent } from "../../types/analytics"
 import { LuArrowLeft, LuArrowRight } from "react-icons/lu"
 import { Countdown } from "../era-components/Countdown"
 import { Callout } from "../era-components/Callout"
-import { BarChart } from "../era-components/BarChart"
-import { DonutChart } from "../era-components/DonutChart"
 import { Grid } from "../era-components/Grid"
 import { Drought } from "../era-components/Drought"
 import { Timeline } from "../era-components/Timeline"
 import { Quiz } from "../era-components/Quiz"
 import { Summary } from "../era-components/Summary"
 import { useComponentProgress } from "../../hooks/useComponentProgress"
+
+const LazyBarChart = lazy(() =>
+    import("../era-components/BarChart").then(({ BarChart }) => ({
+        default: BarChart,
+    }))
+)
+
+const LazyDonutChart = lazy(() =>
+    import("../era-components/DonutChart").then(({ DonutChart }) => ({
+        default: DonutChart,
+    }))
+)
 
 type EraViewProps = {
     era: Era
@@ -68,11 +78,6 @@ export function EraView({
         if (isOnSummary) onComplete?.()
         onBack()
     }
-
-    useEffect(() => {
-        setCurrentComponentIndex(getData<number>(era.start, -1) ?? 0)
-        pendingComponentIndex.current = null
-    }, [era.start, getData])
 
     useEffect(() => {
         saveData(era.start, -1, currentComponentIndex)
@@ -307,6 +312,7 @@ export function EraView({
                                                     minH={"20rem"}
                                                 >
                                                     <ComponentRenderer
+                                                        key={`${era.start}-${index}-${isActive ? "active" : "inactive"}`}
                                                         component={component}
                                                         isActive={isActive}
                                                         isCompleted={isCompleted(era.start, index)}
@@ -460,6 +466,19 @@ function EraHeader({
 }
 
 
+function ChartLoadingFallback() {
+    return (
+        <Flex
+            w="full"
+            minH={{ base: "21.4rem", md: "18rem" }}
+            align="center"
+            justify="center"
+        >
+            <Spinner size="lg" />
+        </Flex>
+    )
+}
+
 function ComponentRenderer({
     component,
     isActive,
@@ -481,6 +500,12 @@ function ComponentRenderer({
 }) {
     const common = { isActive, isCompleted, onComplete, color }
 
+    // Chart libraries are only needed while viewing a chart slide. Inactive
+    // slides remain mounted by the carousel, so don't render their lazy charts.
+    if (!isActive && (component.type === "bar" || component.type === "donut")) {
+        return null
+    }
+
     switch (component.type) {
         case "countdown":
             return <Countdown {...common} entries={component.entries} />
@@ -489,16 +514,22 @@ function ComponentRenderer({
             return <Callout {...common} entries={component.entries} />
 
         case "bar":
-            return <BarChart {...common} entries={component.entries} />
+            return (
+                <Suspense fallback={<ChartLoadingFallback />}>
+                    <LazyBarChart {...common} entries={component.entries} />
+                </Suspense>
+            )
 
         case "donut":
             return (
-                <DonutChart
-                    isActive={isActive}
-                    isCompleted={isCompleted}
-                    onComplete={onComplete}
-                    entries={component.entries}
-                />
+                <Suspense fallback={<ChartLoadingFallback />}>
+                    <LazyDonutChart
+                        isActive={isActive}
+                        isCompleted={isCompleted}
+                        onComplete={onComplete}
+                        entries={component.entries}
+                    />
+                </Suspense>
             )
 
         case "grid":
@@ -509,7 +540,7 @@ function ComponentRenderer({
                 <Drought
                     {...common}
                     entries={component.entries}
-                    durationLabel={(component as any).durationLabel ?? ""}
+                    durationLabel={component.durationLabel}
                 />
             )
 
@@ -520,10 +551,10 @@ function ComponentRenderer({
             return (
                 <Quiz
                     {...common}
-                    question={component.title}
-                    options={(component as any).options ?? []}
-                    correctIndex={(component as any).correctIndex ?? 0}
-                    explanation={(component as any).explanation}
+                    question={component.title ?? ""}
+                    options={component.options}
+                    correctIndex={component.correctIndex}
+                    explanation={component.explanation ?? undefined}
                     savedSelectedIndex={savedData as number | undefined}
                     onSaveAnswer={onSaveData}
                 />
@@ -532,7 +563,7 @@ function ComponentRenderer({
         case "summary":
             return (
                 <Summary
-                    summary={(component as any).summary ?? ""}
+                    summary={component.summary}
                     isActive={isActive}
                     isCompleted={isCompleted}
                     onComplete={onComplete}
@@ -541,6 +572,6 @@ function ComponentRenderer({
             )
 
         default:
-            return <Text color="fg">Unknown component type: {component.type}</Text>
+            return <Text color="fg">Unsupported era component.</Text>
     }
 }

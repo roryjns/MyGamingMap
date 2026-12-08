@@ -103,27 +103,22 @@ public sealed class PSNService
                 };
             }
 
-            stopwatch.Restart();
-            var playedGames = await _playerDataService.GetAllPlayedGamesAsync(
+            var playedGamesTask = _playerDataService.GetAllPlayedGamesAsync(
                 profile.AccountId,
                 cancellationToken: cancellationToken);
-            stopwatch.Stop();
-            _logger.LogInformation(
-                "PSN play-history retrieval completed in {ElapsedMilliseconds} ms.",
-                stopwatch.ElapsedMilliseconds);
 
-            stopwatch.Restart();
-            var trophyTitles = await _playerDataService.GetAllTrophyTitlesAsync(
+            var trophyTitlesTask = _playerDataService.GetAllTrophyTitlesAsync(
                 profile.AccountId,
                 cancellationToken: cancellationToken);
-            stopwatch.Stop();
-            _logger.LogInformation(
-                "PSN trophy-title retrieval completed in {ElapsedMilliseconds} ms.",
-                stopwatch.ElapsedMilliseconds);
+
+            await Task.WhenAll(playedGamesTask, trophyTitlesTask);
+
+            var playedGames = await playedGamesTask;
+            var trophyTitles = await trophyTitlesTask;
 
             stopwatch.Restart();
             var processingContext = _gameProcessor.Prepare(playedGames, trophyTitles);
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "PSN first-pass processing: {RawPlayed} played records, {EligiblePlayed} eligible played games, " +
                 "{RawTrophies} trophy titles, {EligibleTrophies} eligible trophy titles, " +
                 "{Matched} first-pass matches, {Unmatched} unmatched played games, " +
@@ -141,14 +136,61 @@ public sealed class PSNService
                 processingContext.TitleIdsToLookup,
                 cancellationToken);
 
-            var games = _gameProcessor.Complete(processingContext, specificTitleTrophies);
+            var processingResult = _gameProcessor.CompleteWithStatistics(
+                processingContext,
+                specificTitleTrophies);
             stopwatch.Stop();
+
+            // Keep the merge log split into short, actionable lines. These
+            // counts account for every played-game/trophy processing decision.
             _logger.LogInformation(
-                "PSN game processing completed in {ElapsedMilliseconds} ms: {GameCount} final games, " +
-                "{SpecificTrophyCount} additional trophy summaries.",
-                stopwatch.ElapsedMilliseconds,
-                games.Count,
-                specificTitleTrophies.Count);
+                "PSN merge: {RawPlayed} played records → {EligiblePlayed} eligible ({ExcludedMedia} media excluded);" +
+                "\n{FirstPassMatches} matched by name/platform ({FirstPassTrophySets} trophy sets);" +
+                "\n{Unmatched} sent to title lookup.",
+                processingResult.RawPlayedGameCount,
+                processingResult.EligiblePlayedGameCount,
+                processingResult.ExcludedMediaGameCount,
+                processingResult.FirstPassMatchedGameCount,
+                processingResult.FirstPassTrophySetCount,
+                processingResult.UnmatchedPlayedGameCount);
+
+            _logger.LogInformation(
+                "PSN title lookup: {RequestedTitleIds} title IDs queried; {SummariesReceived} trophy summaries returned;" +
+                "\n{TrophySetsAttached} trophy sets attached to {GamesMatched} unmatched games; " +
+                "\n{PlayOnlyRetained} retained without trophies; " +
+                "\n{LowPlaytimeRemoved} removed (≤1 hour, no trophies).",
+                processingResult.DistinctTitleIdsRequested,
+                processingResult.SpecificTitleSummariesReceived,
+                processingResult.AdditionalTrophySetsAttached,
+                processingResult.UnmatchedPlayedGamesMatchedBySpecificLookup,
+                processingResult.UnmatchedPlayedGamesRetainedWithoutTrophies,
+                processingResult.LowPlaytimeUnmatchedGamesRemoved);
+
+            _logger.LogInformation(
+                "PSN trophy merge: {RawTrophyTitles} trophy titles received; {LegacyExcluded} unstarted PS3/Vita sets excluded; " +
+                "\n{EligibleTrophyTitles} eligible; {TrophyOnlyAdded} trophy-only games added; " +
+                "\n{LowProgressRemoved} unmatched sets removed (≤5%).",
+                processingResult.RawTrophyTitleCount,
+                processingResult.ExcludedUnstartedLegacyTrophyCount,
+                processingResult.EligibleTrophyTitleCount,
+                processingResult.TrophyOnlyGamesAdded,
+                processingResult.LowProgressTrophyOnlySetsRemoved);
+
+            _logger.LogInformation(
+                "PSN deduplication: merged {DuplicateRecords} duplicate played-game records; " +
+                "\n{PlayHistoryGames} play-history games remain.",
+                processingResult.DuplicatePlayedGameRecordsMerged,
+                processingResult.PlayHistoryGamesAfterDuplicateMerge);
+
+            _logger.LogInformation(
+                "PSN processing complete: {PlayHistoryGames} play-history games + {TrophyOnlyGames} trophy-only games" +
+                "\n = {FinalGames} final games ({ElapsedMilliseconds} ms).",
+                processingResult.PlayHistoryGamesAfterDuplicateMerge,
+                processingResult.TrophyOnlyGamesAdded,
+                processingResult.FinalGameCount,
+                stopwatch.ElapsedMilliseconds);
+
+            var games = processingResult.Games;
 
             return new PlayerGamesResult
             {
@@ -156,7 +198,7 @@ public sealed class PSNService
                 Auth = null,
                 Found = true,
                 Username = profile.OnlineId,
-                Games = games.ToList()
+                Games = [.. games]
             };
         }
         catch (PsnAuthenticationException exception)

@@ -1,13 +1,7 @@
 import { Flex, Text } from "@chakra-ui/react"
 import { useEffect, useState } from "react"
-import { GameCard, type Stat } from "../ui/GameCard"
-
-type CalloutEntry = {
-    label: string
-    imageUrl?: string | null
-    stats: Stat[]
-    platforms?: string[]
-}
+import { GameCard } from "../ui/GameCard"
+import type { CalloutEntry } from "../../types/analytics"
 
 export function Callout({ entries, isActive, isCompleted, onComplete, color = "brand.yellow" }: {
     entries: CalloutEntry[]
@@ -19,32 +13,27 @@ export function Callout({ entries, isActive, isCompleted, onComplete, color = "b
     const [dealtCount, setDealtCount] = useState(0)
     const [revealedCards, setRevealedCards] = useState<Set<number>>(new Set())
 
-    const displayedDealtCount = isCompleted ? entries.length : dealtCount
+    const entryCount = entries.length
+    const displayedDealtCount = isCompleted ? entryCount : dealtCount
     const displayedRevealedCards = isCompleted
         ? new Set(entries.map((_, index) => index))
         : revealedCards
 
     useEffect(() => {
-        if (isCompleted) return
-
-        if (!isActive) {
-            setDealtCount(0)
-            setRevealedCards(new Set())
-            return
-        }
+        if (isCompleted || !isActive) return
 
         const initialDelay = 150
         const subsequentDelay = 400
 
-        const timers = entries.map((_, index) =>
+        const timers = Array.from({ length: entryCount }, (_, index) =>
             setTimeout(
-                () => setDealtCount(prev => Math.min(prev + 1, entries.length)),
+                () => setDealtCount(prev => Math.min(prev + 1, entryCount)),
                 initialDelay + index * subsequentDelay
             )
         )
 
         return () => timers.forEach(clearTimeout)
-    }, [isActive, isCompleted, entries.length])
+    }, [isActive, isCompleted, entryCount])
 
     if (!entries || entries.length === 0) return <Text color="gray.500">No stats to display.</Text>
 

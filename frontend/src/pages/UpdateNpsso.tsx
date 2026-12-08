@@ -2,8 +2,9 @@
 import { useState } from "react"
 import { Field, Group, Input, Flex, IconButton, Text } from "@chakra-ui/react"
 import { LuRefreshCw } from "react-icons/lu"
+import { ApiError, updateNpsso } from "../services/api"
 
-export default function UpdateNpsso() {
+export default function UpdateNPSSO() {
     const [npsso, setNpsso] = useState("")
     const [error, setError] = useState("")
     const [success, setSuccess] = useState(false)
@@ -18,27 +19,16 @@ export default function UpdateNpsso() {
         setIsSubmitting(true)
 
         try {
-            const response = await fetch(
-                "http://localhost:5199/api/update-npsso",
-                {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
-                    body: JSON.stringify({ npsso: npsso.trim() })
-                }
-            )
-
-            if (!response.ok) {
-                const data = await response.json().catch(() => null)
-                setError(data?.message ?? "Failed to update NPSSO.")
-                return
-            }
+            await updateNpsso(npsso.trim())
 
             setNpsso("")
             setSuccess(true)
-        } catch {
-            setError("Unable to connect to the server.")
+        } catch (error) {
+            setError(
+                error instanceof ApiError
+                    ? error.message
+                    : "Unable to connect to the server."
+            )
         } finally {
             setIsSubmitting(false)
         }

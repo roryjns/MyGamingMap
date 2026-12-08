@@ -1,6 +1,7 @@
 import { Chart, useChart } from "@chakra-ui/charts"
 import { Box, Text } from "@chakra-ui/react"
 import { Bar, BarChart as RechartsBarChart, XAxis, YAxis, LabelList, Rectangle, ResponsiveContainer } from "recharts"
+import type { BarShapeProps, LabelProps, XAxisTickContentProps, YAxisTickContentProps } from "recharts"
 import pegi3 from "../../assets/pegi-3.png"
 import pegi7 from "../../assets/pegi-7.png"
 import pegi12 from "../../assets/pegi-12.png"
@@ -11,12 +12,7 @@ import esrbE10 from "../../assets/esrb-e10+.png"
 import esrbT from "../../assets/esrb-t.png"
 import esrbM from "../../assets/esrb-m.png"
 import { useEffect, useState } from "react"
-
-export type ChartEntry = {
-    label: string
-    value: number
-    unit?: string
-}
+import type { ChartEntry } from "../../types/analytics"
 
 export type BarChartProps = {
     entries: ChartEntry[]
@@ -49,22 +45,18 @@ export function BarChart({
 }: BarChartProps) {
     const [animationStarted, setAnimationStarted] = useState(false)
 
-    useEffect(() => {
-        if (!isActive) setAnimationStarted(false)
-    }, [isActive])
-
     const chart = useChart({
-        data: entries || [],
-        series: [{ name: "value", color: color }]
+        data: entries,
+        series: [{ name: "value", color }]
     })
 
     useEffect(() => {
-        if (isActive && !isCompleted && entries?.length) {
+        if (isActive && !isCompleted && entries.length > 0) {
             onComplete?.()
         }
-    }, [isActive, isCompleted, entries?.length, onComplete])
+    }, [isActive, isCompleted, entries.length, onComplete])
 
-    if (!entries || entries.length === 0) {
+    if (entries.length === 0) {
         return <Text color="gray.500">No data to display.</Text>
     }
 
@@ -79,9 +71,10 @@ export function BarChart({
     const isRatingChart = entries.every(e => ratingImages[e.label.trim()] !== undefined)
 
     // Helper to render the custom tick (used for both X and Y axes)
-    const renderTick = (props: any) => {
-        const { x, y, payload } = props
-        const imageSrc = ratingImages[payload.value.trim()]
+    const renderTick = (props: XAxisTickContentProps | YAxisTickContentProps) => {
+        const x = Number(props.x)
+        const y = Number(props.y)
+        const imageSrc = ratingImages[String(props.payload.value).trim()]
 
         if (imageSrc) {
             // If it's a PEGI image, render an SVG <image>
@@ -113,7 +106,47 @@ export function BarChart({
                 fill={chart.color("fg.muted")}
                 style={{ fontSize: "16px", fontWeight: "bold" }}
             >
-                {payload.value}
+                {String(props.payload.value)}
+            </text>
+        )
+    }
+
+    const renderBarShape = (props: BarShapeProps) => {
+        const isTop = props.index === topIndex
+        const barColor = chart.color(color)
+
+        return (
+            <Rectangle
+                {...props}
+                fill={barColor}
+                radius={10}
+                style={{
+                    filter: isTop ? `drop-shadow(0px 0px 6px ${barColor})` : "none"
+                }}
+            />
+        )
+    }
+
+    const renderBarLabel = ({ viewBox, value, index }: LabelProps) => {
+        if (!viewBox || !("width" in viewBox) || !("height" in viewBox)) {
+            return null
+        }
+
+        const { x, y, width, height } = viewBox
+        const labelX = isVertical ? x + width + 8 : x + width / 2
+        const labelY = isVertical ? y + height / 2 : y - 8
+        const unit = entries[index ?? -1]?.unit ?? ""
+
+        return (
+            <text
+                x={labelX}
+                y={labelY}
+                textAnchor={isVertical ? "start" : "middle"}
+                dominantBaseline={isVertical ? "middle" : "auto"}
+                fill={chart.color("fg.muted")}
+                style={{ fontSize: "16px", fontWeight: "bold" }}
+            >
+                {Number(value).toLocaleString()} {unit}
             </text>
         )
     }
@@ -168,49 +201,12 @@ export function BarChart({
                             animationDuration={600}
                             animationBegin={0}
                             onAnimationStart={() => setAnimationStarted(true)}
-                            shape={(props: any) => {
-                                const { index } = props
-                                const isTop = index === topIndex
-
-                                return (
-                                    <Rectangle
-                                        {...props}
-                                        fill={chart.color(color)}
-                                        radius={10}
-                                        style={{
-                                            filter: isTop
-                                                ? `drop-shadow(0px 0px 6px ${chart.color(color)})`
-                                                : "none"
-                                        }}
-                                    />
-                                )
-                            }}
+                            shape={renderBarShape}
                         >
                             <LabelList
                                 dataKey="value"
                                 position={isVertical ? "right" : "top"}
-                                content={(props: any) => {
-                                    const { x, y, width, height, value, index } = props
-                                    const labelX = isVertical ? x + width + 8 : x + width / 2
-                                    const labelY = isVertical ? y + height / 2 : y - 8
-                                    const unit = entries[index]?.unit || ""
-
-                                    return (
-                                        <text
-                                            x={labelX}
-                                            y={labelY}
-                                            textAnchor={isVertical ? "start" : "middle"}
-                                            dominantBaseline={isVertical ? "middle" : "auto"}
-                                            fill={chart.color("fg.muted")}
-                                            style={{
-                                                fontSize: "16px",
-                                                fontWeight: "bold",
-                                            }}
-                                        >
-                                            {Number(value).toLocaleString()} {unit}
-                                        </text>
-                                    )
-                                }}
+                                content={renderBarLabel}
                             />
                         </Bar>
                     </RechartsBarChart>

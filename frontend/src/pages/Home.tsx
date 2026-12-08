@@ -1,11 +1,32 @@
+import { useState } from "react"
+import type { ChangeEventHandler, FormEventHandler } from "react"
 import { Field, Group, Input, Flex, IconButton, Text } from "@chakra-ui/react"
 import { LuSearch } from "react-icons/lu"
 import { InfoTip } from "../components/ui/toggle-tip"
 
-export default function Home({ username, searchError, handleUsernameChange, handleSubmit }: {
-    username: string, searchError: string, handleUsernameChange: (e: React.ChangeEvent<HTMLInputElement>) => void
-    handleSubmit: (e: React.SubmitEvent) => void
-}) {
+type HomeProps = {
+    searchError: string
+    onUsernameInput: () => void
+    onSearch: (username: string) => void
+}
+
+export default function Home({ searchError, onUsernameInput, onSearch }: HomeProps) {
+    const [username, setUsername] = useState("")
+
+    const handleUsernameChange: ChangeEventHandler<HTMLInputElement> = (event) => {
+        const sanitised = event.target.value
+            .replace(/[^a-zA-Z0-9_-]/g, "")
+            .slice(0, 16)
+
+        setUsername(sanitised)
+        onUsernameInput()
+    }
+
+    const handleSubmit: FormEventHandler<HTMLFormElement> = (event) => {
+        event.preventDefault()
+        onSearch(username)
+    }
+
     return (
         <Flex flex="1" align="center" justify="center">
             <form onSubmit={handleSubmit} style={{ width: "100%" }}>

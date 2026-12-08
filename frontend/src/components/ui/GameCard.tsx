@@ -1,20 +1,19 @@
 import { Box, Button, Flex, Text, Image } from "@chakra-ui/react"
-import { useState, useEffect } from "react"
+import { useState } from "react"
 import { FaClock, FaPlay, FaCalendarDays, FaTrophy } from "react-icons/fa6"
 import { IoGameController } from "react-icons/io5";
 import { MdTimeline } from "react-icons/md";
+import type { Stat } from "../../types/analytics"
+export type { Stat } from "../../types/analytics"
 import ps4Logo from "../../assets/PS4 Logo.png"
 import ps5Logo from "../../assets/PS5 Logo.png"
-
-export type Stat = { value: number; unit: string, label?: string | null }
 
 export type GameCardProps = {
     label: string
     imageUrl?: string | null
     stats: Stat[]
-    platforms?: string[]
+    platforms?: string[] | null
     rank?: number
-    share?: number
     isTop?: boolean
     onClick?: () => void
     className?: string
@@ -61,10 +60,6 @@ export function GameCard({
     const [manuallyFlipped, setManuallyFlipped] = useState(false)
 
     const isFlipped = isRevealed || (isActive && manuallyFlipped)
-
-    useEffect(() => {
-        setManuallyFlipped(false)
-    }, [isActive])
 
     const imageSrc = imageUrl
         ? (imageUrl.startsWith("http") ? imageUrl : `https://images.igdb.com/igdb/image/upload/t_720p/${imageUrl}.jpg`)

@@ -63,6 +63,9 @@ build/
 out/
 .output/
 
+# Bundle analysis output
+bundle-stats.json
+
 # Vite
 .vite/
 vite.config.js.timestamp-*

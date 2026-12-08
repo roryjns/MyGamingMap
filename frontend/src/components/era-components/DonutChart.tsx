@@ -2,13 +2,7 @@ import { Box, Flex, Text } from "@chakra-ui/react"
 import { Chart, useChart } from "@chakra-ui/charts"
 import { PieChart, Pie, Sector, Tooltip } from "recharts"
 import { useEffect, useState } from "react"
-
-export type ChartEntry = {
-    label: string
-    value: number
-    unit?: string
-    color?: string
-}
+import type { ChartEntry } from "../../types/analytics"
 
 export type DonutChartProps = {
     entries: ChartEntry[]
@@ -53,10 +47,6 @@ export function DonutChart({
     const [animationStarted, setAnimationStarted] = useState(false)
 
     useEffect(() => {
-        if (!isActive) setAnimationStarted(false)
-    }, [isActive])
-
-    useEffect(() => {
         if (isActive && !isCompleted && entries?.length) {
             onComplete()
         }
@@ -65,7 +55,7 @@ export function DonutChart({
     const data = (entries || []).map((entry, index) => ({
         ...entry,
         // If the backend provided a color, use it. Otherwise, use our custom mapper.
-        color: (entry as any).color || getChartColor(entry.label, index)
+        color: getChartColor(entry.label, index)
     }))
 
     const chart = useChart({

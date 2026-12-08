@@ -1,15 +1,6 @@
 import { Box, Flex, SimpleGrid, Text, Image, useBreakpointValue } from "@chakra-ui/react"
-import { useEffect, useMemo, useState } from "react"
-
-type TimelineGame = {
-    name: string
-    imageUrl?: string | null
-}
-
-type TimelineEntry = {
-    month: string
-    gamesStarted: TimelineGame[]
-}
+import { useEffect, useState } from "react"
+import type { TimelineEntry } from "../../types/analytics"
 
 type TimelineProps = {
     entries: TimelineEntry[]
@@ -37,7 +28,7 @@ export function Timeline({
 }: TimelineProps) {
     const isMobile = useBreakpointValue({ base: true, md: false }) ?? false
     const columnsFor = (count: number) => Math.min(3, Math.max(1, count))
-    const months = useMemo(() => entries ?? [], [entries])
+    const months = entries
     const [hasDealt, setHasDealt] = useState(false)
 
     useEffect(() => {
@@ -47,16 +38,13 @@ export function Timeline({
     }, [isActive, isCompleted, months.length, onComplete])
 
     useEffect(() => {
-        if (!isActive) {
-            setHasDealt(false)
-            return
-        }
+        if (!isActive) return
 
         const timeout = window.setTimeout(() => setHasDealt(true), 100)
         return () => window.clearTimeout(timeout)
     }, [isActive])
 
-    if (!months || months.length === 0) {
+    if (months.length === 0) {
         return <Text color="gray.500">No timeline data to display.</Text>
     }
 

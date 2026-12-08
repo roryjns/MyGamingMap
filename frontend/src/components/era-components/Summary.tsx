@@ -22,20 +22,9 @@ export function Summary({
     )
 
     useEffect(() => {
-        if (!isActive) {
-            setTypedCount(0)
-            return
-        }
+        if (!isActive || isCompleted) return
 
         const text = summary ?? ""
-
-        if (isCompleted) {
-            setTypedCount(text.length)
-            return
-        }
-
-        setTypedCount(0)
-
         let index = 0
 
         const timer = setInterval(() => {
@@ -51,8 +40,9 @@ export function Summary({
         return () => clearInterval(timer)
     }, [isActive, isCompleted, summary, onComplete])
 
-    const typed = (summary ?? "").slice(0, typedCount)
-    const isTyping = !isCompleted && typedCount < summary.length
+    const displayedTypedCount = isCompleted ? summary.length : typedCount
+    const typed = (summary ?? "").slice(0, displayedTypedCount)
+    const isTyping = !isCompleted && displayedTypedCount < summary.length
 
     return (
         <Flex direction="column" align="center" gap={6} maxW="800px" minH={{ base: "21.4rem", md: "0rem" }}

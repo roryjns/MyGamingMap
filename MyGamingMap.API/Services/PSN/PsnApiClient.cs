@@ -137,7 +137,7 @@ public sealed class PsnApiClient
             return null;
         }
 
-        _logger.LogInformation("Resolved an exact PSN Online ID match.");
+        _logger.LogDebug("Resolved an exact PSN Online ID match.");
 
         return new PsnPlayerProfile(
             exactMatch.AccountId,
@@ -230,7 +230,7 @@ public sealed class PsnApiClient
 
         page.Titles ??= [];
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Retrieved {ReturnedCount} played games from PSN (offset {Offset}, total {TotalCount}).",
             page.Titles.Count,
             offset,
@@ -325,7 +325,7 @@ public sealed class PsnApiClient
 
         page.TrophyTitles ??= [];
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Retrieved {ReturnedCount} trophy titles from PSN (offset {Offset}, total {TotalCount}).",
             page.TrophyTitles.Count,
             offset,
@@ -431,7 +431,7 @@ public sealed class PsnApiClient
             title.TrophyTitles ??= [];
         }
 
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Retrieved trophy summaries for {ReturnedTitleCount} of {RequestedTitleCount} requested PSN titles.",
             result.Titles.Count,
             titleIds.Length);

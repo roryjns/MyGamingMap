@@ -1,16 +1,7 @@
 import { Box, Button, SimpleGrid } from "@chakra-ui/react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { GridCard } from "../ui/GridCard"
-import type { Stat } from "../ui/GameCard"
-
-export type GridEntry = {
-    label: string
-    imageUrl?: string | null
-    platform?: string | null
-    stat?: Stat | null
-    platinumEarned: boolean
-    hundredPercentEarned: boolean
-}
+import type { GridEntry } from "../../types/analytics"
 
 export type GridProps = {
     entries: GridEntry[]
@@ -32,31 +23,12 @@ export function Grid({
     const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
     const [dealt, setDealt] = useState<Set<number>>(new Set())
 
-    const previousActive = useRef(false)
-
     // Complete the component when it becomes active.
     useEffect(() => {
         if (isActive && !isCompleted && entries?.length) {
             onComplete?.()
         }
     }, [isActive, isCompleted, entries?.length, onComplete])
-
-    // Reset the first page animation every time the component becomes active.
-    useEffect(() => {
-        const becameActive = isActive && !previousActive.current
-        previousActive.current = isActive
-
-        if (becameActive) {
-            setVisibleCount(PAGE_SIZE)
-            setDealt(new Set())
-        }
-    }, [isActive])
-
-    // Reset when the list itself changes.
-    useEffect(() => {
-        setVisibleCount(PAGE_SIZE)
-        setDealt(new Set())
-    }, [entries])
 
     // Animate cards that haven't been dealt yet.
     useEffect(() => {

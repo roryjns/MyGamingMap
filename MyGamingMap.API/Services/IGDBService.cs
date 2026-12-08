@@ -3,6 +3,7 @@ using IGDB;
 using IGDB.Models;
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 
 namespace MyGamingMap.API.Services;
 
@@ -16,6 +17,8 @@ public class IGDBService
     private readonly IGDBClient igdb;
 
     private readonly IGDBRequestGate requestGate;
+
+    private readonly ILogger<IGDBService> _logger;
 
     private const string gameQueryFields =
         """
@@ -73,16 +76,20 @@ public class IGDBService
 #endif
 
     public IGDBService(
-        DatabaseService databaseService,
-        IConfiguration configuration,
-        IGDBRequestGate requestGate)
+    DatabaseService databaseService,
+    IConfiguration configuration,
+    IGDBRequestGate requestGate,
+    ILogger<IGDBService> logger)
     {
         this.databaseService = databaseService;
         this.requestGate = requestGate;
+        _logger = logger;
+
         var clientId = configuration["IGDB:ClientId"];
         var clientSecret = configuration["IGDB:ClientSecret"];
 
-        if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(clientSecret)) throw new Exception("Missing IGDB credentials");
+        if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(clientSecret))
+            throw new Exception("Missing IGDB credentials");
 
         igdb = IGDBClient.CreateWithDefaults(clientId, clientSecret);
     }
@@ -147,7 +154,10 @@ public class IGDBService
             }
         }
 
-        Console.WriteLine($"Skipped failed lookups: {skippedFailedLookups}/{originalPlayerGameCount}");
+        _logger.LogInformation(
+            "IGDB known unknowns: skipped {Skipped}/{Total} games.",
+            skippedFailedLookups,
+            originalPlayerGameCount);
 
         using var concurrencyLimiter = new SemaphoreSlim(6);
 
@@ -220,7 +230,10 @@ public class IGDBService
             unmatchedAfterDatabase.AddRange(gamesToLookup);
         }
 
-        Console.WriteLine($"Matched from database: {databaseHits}/{originalPlayerGameCount}");
+        _logger.LogInformation(
+            "IGDB database lookup: matched {Matched}/{Total} games.",
+            databaseHits,
+            originalPlayerGameCount);
 
         // Stage 3: Name + Platform lookups
         nameLookups = unmatchedAfterDatabase.Count;
@@ -264,12 +277,14 @@ public class IGDBService
         var noConceptId = unmatchedAfterName.Count(g => g.ConceptId == null);
         var hasConceptId = unmatchedAfterName.Count(g => g.ConceptId != null);
 
-        Console.WriteLine($"Matched from name lookup: {matchedByName.Count}/{originalPlayerGameCount}");
+        _logger.LogInformation(
+            "IGDB name lookup: matched {Matched}/{Total} games.",
+            matchedByName.Count,
+            originalPlayerGameCount);
 
-        Console.WriteLine(
-            $"Given up after name lookup (no conceptId): " +
-            $"{noConceptId}/{originalPlayerGameCount} " +
-            $"({(double)noConceptId / originalPlayerGameCount:P1})");
+        _logger.LogInformation(
+            "IGDB name lookup: {Unmatched} games could not proceed to Concept ID lookup because they had no Concept ID.",
+            noConceptId);
 
         // These cannot proceed to ConceptId lookup. Persist all failures in
         // one batch rather than querying and saving once per game.
@@ -368,8 +383,15 @@ public class IGDBService
         // Final statistics
         unmatchedGames = originalPlayerGameCount - databaseHits - matchedByName.Count - matchedByConceptId.Count;
 
-        Console.WriteLine($"Matched from conceptId lookup: {matchedByConceptId.Count}/{hasConceptId} ({(double)matchedByConceptId.Count / hasConceptId:P1})");
-        Console.WriteLine($"Given up after conceptId lookup: {unmatchedGames}/{originalPlayerGameCount} ({(double)unmatchedGames / originalPlayerGameCount:P1})");
+        _logger.LogInformation(
+            "IGDB Concept ID lookup: matched {Matched}/{Eligible} games.",
+            matchedByConceptId.Count,
+            hasConceptId);
+
+        _logger.LogInformation(
+            "IGDB processing: {Unmatched}/{Total} games remained unmatched.",
+            unmatchedGames,
+            originalPlayerGameCount);
 
         foreach (var enrichedGame in enrichedGames)
         {
@@ -507,12 +529,19 @@ public class IGDBService
             }
             else
             {
-                Console.WriteLine($"Not confident in match '{Name}' -> {bestMatch.Game.Name} ({bestMatch.Similarity:P1})");
+                _logger.LogDebug(
+                    "IGDB match confidence too low for '{GameName}': best candidate was '{Candidate}' ({Similarity:P1}).",
+                    Name,
+                    bestMatch.Game.Name,
+                    bestMatch.Similarity);
+
                 return null;
             }
         }
 
-        Console.WriteLine($"Couldn't find IGDB entry for {Name}");
+        _logger.LogDebug(
+            "Could not find an IGDB entry for '{GameName}'.",
+            Name);
         return null;
     }
 
@@ -535,7 +564,9 @@ public class IGDBService
 
         if (externalGames.Length == 0)
         {
-            Console.WriteLine($"Couldn't find IGDB external game for ConceptId {ConceptId}");
+            _logger.LogDebug(
+                "Could not find an IGDB external game for Concept ID {ConceptId}.",
+                ConceptId);
             return null;
         }
 
@@ -594,7 +625,10 @@ public class IGDBService
 
                 if (parentGame != null)
                 {
-                    Console.WriteLine($"Found parent game '{parentGame.Name}' for episode '{game.Name}'");
+                    _logger.LogDebug(
+                        "Found parent game '{ParentGame}' for episode '{Episode}'.",
+                        parentGame.Name,
+                        game.Name);
                     game = parentGame;
                 }
             }
@@ -810,7 +844,10 @@ public class IGDBService
         }
         catch (RestEase.ApiException exception)
         {
-            Console.WriteLine($"IGDB failed: {exception.StatusCode}");
+            _logger.LogError(
+                exception,
+                "IGDB request failed with status code {StatusCode}.",
+                exception.StatusCode);
             throw;
         }
     }

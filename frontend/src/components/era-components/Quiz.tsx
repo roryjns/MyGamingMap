@@ -2,11 +2,7 @@
 import { Box, Flex, SimpleGrid, Text, Image, Button } from "@chakra-ui/react"
 import { useEffect, useState } from "react"
 import { FaCircleCheck, FaCircleXmark } from "react-icons/fa6"
-
-type QuizOption = {
-    label: string
-    imageUrl?: string | null
-}
+import type { QuizOption } from "../../types/analytics"
 
 type QuizProps = {
     question: string
@@ -39,25 +35,16 @@ export function Quiz({
         savedSelectedIndex ?? null
     )
 
-    const [dealtCount, setDealtCount] = useState(
-        isCompleted ? options.length : 0
-    )
+    const [dealtCount, setDealtCount] = useState(0)
+    const displayedDealtCount = isCompleted ? options.length : dealtCount
 
     useEffect(() => {
-        if (isCompleted) {
-            setDealtCount(options.length)
-            return
-        }
-
-        if (!isActive) {
-            setDealtCount(0)
-            return
-        }
+        if (isCompleted || !isActive) return
 
         const initialDelay = 150
         const subsequentDelay = 400
 
-        const timers = options.map((_, index) => {
+        const timers = Array.from({ length: options.length }, (_, index) => {
             const delay = initialDelay + index * subsequentDelay
 
             return setTimeout(() => {
@@ -66,7 +53,7 @@ export function Quiz({
         })
 
         return () => timers.forEach(clearTimeout)
-    }, [isActive, isCompleted, options])
+    }, [isActive, isCompleted, options.length])
 
     if (!options || options.length === 0) {
         return <Text color="gray.500">No quiz available.</Text>
@@ -91,7 +78,7 @@ export function Quiz({
     }
 
     function isDealt(index: number) {
-        return index < dealtCount
+        return index < displayedDealtCount
     }
 
     return (

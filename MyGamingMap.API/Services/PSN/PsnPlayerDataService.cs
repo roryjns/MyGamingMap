@@ -1,4 +1,5 @@
 using MyGamingMap.API.Services.PSN.Models;
+using System.Diagnostics;
 
 namespace MyGamingMap.API.Services.PSN;
 
@@ -28,51 +29,65 @@ public sealed class PsnPlayerDataService
     /// trophy summary with the corresponding played-game record.
     /// </summary>
     public async Task<IReadOnlyList<PsnSpecificTitleTrophy>> GetTrophiesForTitleIdsAsync(
-        string accountId,
-        IEnumerable<string> titleIds,
-        CancellationToken cancellationToken = default)
+    string accountId,
+    IEnumerable<string> titleIds,
+    CancellationToken cancellationToken = default)
+{
+    if (string.IsNullOrWhiteSpace(accountId))
     {
-        if (string.IsNullOrWhiteSpace(accountId))
+        throw new ArgumentException(
+            "A PSN account ID must be provided.",
+            nameof(accountId));
+    }
+
+    ArgumentNullException.ThrowIfNull(titleIds);
+
+    const int batchSize = 5;
+    const int maxConcurrentBatches = 400;
+
+    var distinctTitleIds = titleIds
+        .Where(titleId => !string.IsNullOrWhiteSpace(titleId))
+        .Select(titleId => titleId.Trim())
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
+    if (distinctTitleIds.Length == 0)
+    {
+        _logger.LogDebug(
+            "No PSN title IDs were supplied for specific-title trophy lookup.");
+
+        return Array.Empty<PsnSpecificTitleTrophy>();
+    }
+
+    var batches = distinctTitleIds
+        .Chunk(batchSize)
+        .ToArray();
+
+    // Each batch writes to its own result array, avoiding concurrent
+    // modifications to a shared List.
+    var batchResults = new PsnSpecificTitleTrophy[batches.Length][];
+
+    var stopwatch = Stopwatch.StartNew();
+
+    await Parallel.ForEachAsync(
+        Enumerable.Range(0, batches.Length),
+        new ParallelOptions
         {
-            throw new ArgumentException(
-                "A PSN account ID must be provided.",
-                nameof(accountId));
-        }
-
-        ArgumentNullException.ThrowIfNull(titleIds);
-
-        const int batchSize = 5;
-
-        var distinctTitleIds = titleIds
-            .Where(titleId => !string.IsNullOrWhiteSpace(titleId))
-            .Select(titleId => titleId.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
-        if (distinctTitleIds.Length == 0)
+            MaxDegreeOfParallelism = maxConcurrentBatches,
+            CancellationToken = cancellationToken
+        },
+        async (batchIndex, token) =>
         {
-            _logger.LogInformation(
-                "No PSN title IDs were supplied for specific-title trophy lookup.");
-            return Array.Empty<PsnSpecificTitleTrophy>();
-        }
-
-        var batchCount = (distinctTitleIds.Length + batchSize - 1) / batchSize;
-        var results = new List<PsnSpecificTitleTrophy>();
-
-        for (var batchIndex = 0; batchIndex < batchCount; batchIndex++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var batch = distinctTitleIds
-                .Skip(batchIndex * batchSize)
-                .Take(batchSize)
-                .ToArray();
+            var batch = batches[batchIndex];
+            var batchStopwatch = Stopwatch.StartNew();
 
             var response = await _apiClient.GetTrophiesForSpecificTitlesAsync(
                 accountId,
                 batch,
                 includeNotEarnedTrophyIds: false,
-                cancellationToken: cancellationToken);
+                cancellationToken: token);
+
+            var results = new List<PsnSpecificTitleTrophy>();
 
             foreach (var title in response.Titles)
             {
@@ -80,6 +95,7 @@ public sealed class PsnPlayerDataService
                 {
                     _logger.LogWarning(
                         "PSN returned a specific-title trophy result without an npTitleId; its trophy summaries cannot be associated with a played game.");
+
                     continue;
                 }
 
@@ -91,22 +107,37 @@ public sealed class PsnPlayerDataService
                 }
             }
 
+            batchStopwatch.Stop();
+
+            // Preserve the original batch ordering in the final result.
+            batchResults[batchIndex] = results.ToArray();
+
             _logger.LogDebug(
-                "Completed PSN specific-title trophy batch {BatchNumber}/{BatchCount}: {RequestedCount} title IDs, {ReturnedCount} trophy summaries.",
+                "Completed PSN specific-title trophy batch {BatchNumber}/{BatchCount}: " +
+                "{RequestedCount} title IDs, {ReturnedCount} trophy summaries ({ElapsedMilliseconds} ms).",
                 batchIndex + 1,
-                batchCount,
+                batches.Length,
                 batch.Length,
-                response.Titles.Sum(title => title.TrophyTitles.Count));
-        }
+                results.Count,
+                batchStopwatch.ElapsedMilliseconds);
+        });
 
-        _logger.LogInformation(
-            "Completed PSN specific-title trophy retrieval: {TrophySummaryCount} summaries for {RequestedTitleCount} distinct title IDs across {BatchCount} batches.",
-            results.Count,
-            distinctTitleIds.Length,
-            batchCount);
+    stopwatch.Stop();
 
-        return results;
-    }
+    var finalResults = batchResults
+        .SelectMany(batch => batch)
+        .ToArray();
+
+    _logger.LogInformation(
+        "Completed PSN specific-title trophy retrieval: {TrophySummaryCount} summaries " +
+        "for {RequestedTitleCount} distinct title IDs across {BatchCount} batches ({ElapsedMilliseconds} ms).",
+        finalResults.Length,
+        distinctTitleIds.Length,
+        batches.Length,
+        stopwatch.ElapsedMilliseconds);
+
+    return finalResults;
+}
 
     /// <summary>
     /// Retrieves every page of the player's trophy-title history by following
@@ -158,11 +189,23 @@ public sealed class PsnPlayerDataService
             trophyTitles.AddRange(page.TrophyTitles);
             reportedTotal ??= page.TotalItemCount;
 
-            _logger.LogDebug(
-                "Processed PSN trophy-title page {PageNumber}: {PageCount} records; {CollectedCount} collected so far.",
-                pageNumber,
-                page.TrophyTitles.Count,
-                trophyTitles.Count);
+            if (reportedTotal is int trophyTotal)
+            {
+                _logger.LogInformation(
+                    "PSN trophy history page {PageNumber}: collected {PageCount} titles ({CollectedCount}/{TotalCount}).",
+                    pageNumber,
+                    page.TrophyTitles.Count,
+                    trophyTitles.Count,
+                    trophyTotal);
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "PSN trophy history page {PageNumber}: collected {PageCount} titles ({CollectedCount} total so far).",
+                    pageNumber,
+                    page.TrophyTitles.Count,
+                    trophyTitles.Count);
+            }
 
             if (page.NextOffset is not int nextOffset)
             {
@@ -193,7 +236,7 @@ public sealed class PsnPlayerDataService
         }
         else
         {
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "Completed PSN trophy-title retrieval: {CollectedCount} records across {PageCount} pages.",
                 trophyTitles.Count,
                 pageNumber);
@@ -252,11 +295,23 @@ public sealed class PsnPlayerDataService
             games.AddRange(page.Titles);
             reportedTotal ??= page.TotalItemCount;
 
-            _logger.LogDebug(
-                "Processed PSN play-history page {PageNumber}: {PageCount} records; {CollectedCount} collected so far.",
-                pageNumber,
-                page.Titles.Count,
-                games.Count);
+            if (reportedTotal is int playedGameTotal)
+            {
+                _logger.LogInformation(
+                    "PSN play history page {PageNumber}: collected {PageCount} games ({CollectedCount}/{TotalCount}).",
+                    pageNumber,
+                    page.Titles.Count,
+                    games.Count,
+                    playedGameTotal);
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "PSN play history page {PageNumber}: collected {PageCount} games ({CollectedCount} total so far).",
+                    pageNumber,
+                    page.Titles.Count,
+                    games.Count);
+            }
 
             if (page.NextOffset is not int nextOffset)
             {
@@ -287,7 +342,7 @@ public sealed class PsnPlayerDataService
         }
         else
         {
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "Completed PSN play-history retrieval: {CollectedCount} records across {PageCount} pages.",
                 games.Count,
                 pageNumber);

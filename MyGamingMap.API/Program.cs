@@ -7,8 +7,32 @@ using OpenAI;
 using MyGamingMap.API.Services.EraSummaries;
 using MyGamingMap.API.Services.PSN;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Logging.Console;
+using MyGamingMap.API.Logging;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Keep low-level HTTP diagnostics out of normal PSN logs.
+// Higher-level PSN services provide their own retrieval and processing logs.
+builder.Logging.AddFilter(
+    "System.Net.Http.HttpClient.PsnApi",
+    LogLevel.Warning);
+
+builder.Logging.AddFilter(
+    "System.Net.Http.HttpClient.PsnAuthentication",
+    LogLevel.Warning);
+
+builder.Logging.AddFilter(
+    "System.Net.Http.HttpClient.PsnLegacyProfile",
+    LogLevel.Warning);
+
+builder.Logging.AddFilter(
+    "System.Net.Http.HttpClient.PsnPlayerDataService",
+    LogLevel.Warning);
+
+builder.Logging
+    .AddConsole(options => options.FormatterName = "message-only")
+    .AddConsoleFormatter<MessageOnlyConsoleFormatter, ConsoleFormatterOptions>();
 
 builder.Services.AddControllers();
 //builder.Services.AddOpenApi();
@@ -89,19 +113,6 @@ builder.Services.AddHttpClient(PsnHttpClientNames.Api, client =>
 })
 .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
 {
-    UseCookies = false,
-    PooledConnectionLifetime = TimeSpan.FromMinutes(10)
-});
-
-builder.Services.AddHttpClient(PsnHttpClientNames.Authentication, client =>
-{
-    client.BaseAddress = new Uri("https://ca.account.sony.com/");
-    client.Timeout = TimeSpan.FromSeconds(30);
-})
-.ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
-{
-    // Sony returns the one-time authorization code in the redirect Location header.
-    AllowAutoRedirect = false,
     UseCookies = false,
     PooledConnectionLifetime = TimeSpan.FromMinutes(10)
 });
