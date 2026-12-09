@@ -16,31 +16,43 @@ public class PlayerService(PSNService psnService, IGDBService igdbService, MapSe
         var totalStopwatch = Stopwatch.StartNew();
         var playerData = await PreparePlayerDataAsync(username, ct);
 
-        // Tier-list calculation is independent of map generation. Run it on a
-        // worker while map generation awaits its era-summary calls.
+        // Tier-list and Hall of Fame calculations are independent of map
+        // construction, so calculate them alongside it.
         var tierListTask = Task.Run(
             () => TierListService.CalculateTierList(
                 playerData.EnrichedGames,
                 playerData.DistinctGames),
             ct);
 
+        var hallOfFameTask = Task.Run(
+            () => HallOfFameService.CalculateHallOfFame(
+                playerData.EnrichedGames,
+                playerData.DistinctGames),
+            ct);
+
         var stopwatch = Stopwatch.StartNew();
-        var map = await mapService.GetMapAsync(
+        var map = await mapService.BuildMapAsync(
             playerData.EnrichedGames,
             playerData.DistinctGames,
             ct);
         stopwatch.Stop();
-        Console.WriteLine($"MapService.GetMapAsync: {stopwatch.ElapsedMilliseconds} ms");
+        Console.WriteLine($"MapService.BuildMap: {stopwatch.ElapsedMilliseconds} ms");
 
         stopwatch.Restart();
         var tierList = await tierListTask;
         stopwatch.Stop();
         Console.WriteLine($"TierList wait: {stopwatch.ElapsedMilliseconds} ms");
 
+        stopwatch.Restart();
+        var hallOfFame = await hallOfFameTask;
+        stopwatch.Stop();
+        Console.WriteLine($"HallOfFame calculation: {stopwatch.ElapsedMilliseconds} ms");
+
         var analytics = new Analytics
         {
             Username = playerData.Username,
             Map = map,
+            HallOfFame = hallOfFame,
             TierList = tierList,
         };
 
@@ -54,7 +66,7 @@ public class PlayerService(PSNService psnService, IGDBService igdbService, MapSe
         var playerData = await PreparePlayerDataAsync(username, ct);
 
         var stopwatch = Stopwatch.StartNew();
-        var map = await mapService.GetMapAsync(
+        var map = await mapService.BuildMapAsync(
             playerData.EnrichedGames,
             playerData.DistinctGames,
             ct);

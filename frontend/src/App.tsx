@@ -32,11 +32,14 @@ function AppContent() {
   const {
     pathname,
     isStaticPage,
+    isResultsPage,
     analytics,
+    analyticsLoadId,
     isSearching,
     searchError,
     activeTab,
     handleUsernameInput,
+    handleClearProfile,
     handleSubmitSearch,
     handleTabChange
   } = usePlayerProfile()
@@ -53,11 +56,13 @@ function AppContent() {
 
   // Reset both progress systems whenever new analytics arrive.
   useEffect(() => {
-    if (!analytics) return
+    if (analyticsLoadId === 0) return
 
+    // Summary polling replaces the analytics object, but must not reset the
+    // player's reveal progress. Reset only when a fresh analytics response arrives.
     resetEraProgress()
     resetComponentProgress()
-  }, [analytics, resetEraProgress, resetComponentProgress])
+  }, [analyticsLoadId, resetEraProgress, resetComponentProgress])
 
   const { toggleColorMode } = useColorMode()
   const isMobile = useBreakpointValue({ base: true, md: false }) ?? false
@@ -70,7 +75,7 @@ function AppContent() {
   return (
     <Box minH="100vh" display="flex" flexDirection="column">
       <Flex as="header" bg="bg" position="sticky" top="0" left="0" right="0" zIndex="1000" align="center" justify="space-between" px="6" py="4" borderBottomWidth="1px">
-        <RouterLink to="/">
+        <RouterLink to="/" onClick={handleClearProfile}>
           <Box>
             <Heading size="md" fontFamily="'logo-font'" fontSize="1.4rem" letterSpacing="-0.02em">MyGamingMap</Heading>
             <svg className="logo-route" margin-top="5px" viewBox="0 0 300 35" aria-hidden="true">
@@ -80,7 +85,7 @@ function AppContent() {
         </RouterLink>
 
         {/* Desktop navigation */}
-        {analytics && pathname !== "/" && (
+        {analytics && (isResultsPage || isStaticPage) && (
           <Tabs.Root
             value={activeTab}
             variant="plain"

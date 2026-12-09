@@ -1,31 +1,21 @@
 
 import {
-    Button, Flex, Heading, Text, Box, Carousel, IconButton, Spinner,
+    Button, Flex, Heading, Text, Box, Carousel, IconButton,
     useBreakpointValue,
 } from "@chakra-ui/react"
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { Era, EraComponent } from "../../types/analytics"
 import { LuArrowLeft, LuArrowRight } from "react-icons/lu"
 import { Countdown } from "../era-components/Countdown"
 import { Callout } from "../era-components/Callout"
+import { BarChart } from "../era-components/BarChart"
+import { DonutChart } from "../era-components/DonutChart"
 import { Grid } from "../era-components/Grid"
 import { Drought } from "../era-components/Drought"
 import { Timeline } from "../era-components/Timeline"
 import { Quiz } from "../era-components/Quiz"
 import { Summary } from "../era-components/Summary"
 import { useComponentProgress } from "../../hooks/useComponentProgress"
-
-const LazyBarChart = lazy(() =>
-    import("../era-components/BarChart").then(({ BarChart }) => ({
-        default: BarChart,
-    }))
-)
-
-const LazyDonutChart = lazy(() =>
-    import("../era-components/DonutChart").then(({ DonutChart }) => ({
-        default: DonutChart,
-    }))
-)
 
 type EraViewProps = {
     era: Era
@@ -52,9 +42,16 @@ export function EraView({
     const isMobile = useBreakpointValue({ base: true, md: false })
     const itemGroupRef = useRef<HTMLDivElement>(null)
 
-    const [currentComponentIndex, setCurrentComponentIndex] = useState(
-        () => getData<number>(era.start, -1) ?? 0
-    )
+    const [currentComponentIndex, setCurrentComponentIndex] = useState(() => {
+        const savedIndex = getData<number>(era.start, -1)
+        return typeof savedIndex === "number"
+            && Number.isInteger(savedIndex)
+            && savedIndex >= 0
+            && savedIndex < era.components.length
+            && isUnlocked(era.start, savedIndex)
+            ? savedIndex
+            : 0
+    })
     const pendingComponentIndex = useRef<number | null>(null)
     const activationFrame = useRef<number | null>(null)
     const [isMounted, setIsMounted] = useState(false)
@@ -185,6 +182,7 @@ export function EraView({
                     </Text>
                 ) : showCarousel ? (
                     <Carousel.Root
+                        defaultPage={Math.max(currentPage, 0)}
                         slideCount={unlockedComponents.length}
                         w="full"
                         minW="0"
@@ -262,14 +260,13 @@ export function EraView({
                             window.scrollTo({ top: 0, behavior: "smooth" })
                         }}
                     >
+                        {/* Apply measured height immediately; don't animate the page's
+                            vertical dimensions during a horizontal carousel transition. */}
                         <Box
                             w="full"
                             position="relative"
                             overflow="hidden"
-                            style={{
-                                height: contentHeight,
-                                transition: "height 0.3s ease",
-                            }}
+                            style={{ height: contentHeight }}
                         >
                             <Carousel.ItemGroup
                                 ref={itemGroupRef}
@@ -312,7 +309,6 @@ export function EraView({
                                                     minH={"20rem"}
                                                 >
                                                     <ComponentRenderer
-                                                        key={`${era.start}-${index}-${isActive ? "active" : "inactive"}`}
                                                         component={component}
                                                         isActive={isActive}
                                                         isCompleted={isCompleted(era.start, index)}
@@ -466,19 +462,6 @@ function EraHeader({
 }
 
 
-function ChartLoadingFallback() {
-    return (
-        <Flex
-            w="full"
-            minH={{ base: "21.4rem", md: "18rem" }}
-            align="center"
-            justify="center"
-        >
-            <Spinner size="lg" />
-        </Flex>
-    )
-}
-
 function ComponentRenderer({
     component,
     isActive,
@@ -500,12 +483,6 @@ function ComponentRenderer({
 }) {
     const common = { isActive, isCompleted, onComplete, color }
 
-    // Chart libraries are only needed while viewing a chart slide. Inactive
-    // slides remain mounted by the carousel, so don't render their lazy charts.
-    if (!isActive && (component.type === "bar" || component.type === "donut")) {
-        return null
-    }
-
     switch (component.type) {
         case "countdown":
             return <Countdown {...common} entries={component.entries} />
@@ -514,22 +491,16 @@ function ComponentRenderer({
             return <Callout {...common} entries={component.entries} />
 
         case "bar":
-            return (
-                <Suspense fallback={<ChartLoadingFallback />}>
-                    <LazyBarChart {...common} entries={component.entries} />
-                </Suspense>
-            )
+            return <BarChart {...common} entries={component.entries} />
 
         case "donut":
             return (
-                <Suspense fallback={<ChartLoadingFallback />}>
-                    <LazyDonutChart
-                        isActive={isActive}
-                        isCompleted={isCompleted}
-                        onComplete={onComplete}
-                        entries={component.entries}
-                    />
-                </Suspense>
+                <DonutChart
+                    isActive={isActive}
+                    isCompleted={isCompleted}
+                    onComplete={onComplete}
+                    entries={component.entries}
+                />
             )
 
         case "grid":
@@ -540,7 +511,7 @@ function ComponentRenderer({
                 <Drought
                     {...common}
                     entries={component.entries}
-                    durationLabel={component.durationLabel}
+                    durationLabel={(component as any).durationLabel ?? ""}
                 />
             )
 
@@ -551,10 +522,10 @@ function ComponentRenderer({
             return (
                 <Quiz
                     {...common}
-                    question={component.title ?? ""}
-                    options={component.options}
-                    correctIndex={component.correctIndex}
-                    explanation={component.explanation ?? undefined}
+                    question={component.title ?? "Question"}
+                    options={(component as any).options ?? []}
+                    correctIndex={(component as any).correctIndex ?? 0}
+                    explanation={(component as any).explanation}
                     savedSelectedIndex={savedData as number | undefined}
                     onSaveAnswer={onSaveData}
                 />
@@ -563,7 +534,8 @@ function ComponentRenderer({
         case "summary":
             return (
                 <Summary
-                    summary={component.summary}
+                    summary={(component as any).summary ?? ""}
+                    isGenerating={component.isGenerating}
                     isActive={isActive}
                     isCompleted={isCompleted}
                     onComplete={onComplete}
@@ -571,7 +543,11 @@ function ComponentRenderer({
                 />
             )
 
-        default:
-            return <Text color="fg">Unsupported era component.</Text>
+        default: {
+            // The shared discriminated union makes this branch unreachable to TypeScript,
+            // but keep a useful fallback for unexpected API values at runtime.
+            const unknownType = (component as unknown as { type?: string }).type
+            return <Text color="fg">Unknown component type: {unknownType ?? "unknown"}</Text>
+        }
     }
 }

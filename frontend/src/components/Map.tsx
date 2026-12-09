@@ -1,5 +1,6 @@
 import { Box, Button, Heading, Text, useBreakpointValue } from "@chakra-ui/react"
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { EraView } from "./ui/EraView"
 import { useComponentProgress } from "../hooks/useComponentProgress"
 import type { Era } from "../types/analytics"
 
@@ -19,11 +20,6 @@ type Node = {
     radius: number
     color: string
 }
-
-const loadEraView = () => import("./ui/EraView")
-const EraView = lazy(() =>
-    loadEraView().then((module) => ({ default: module.EraView }))
-)
 
 const VIEWBOX_WIDTH_LANDSCAPE = 2000
 const VIEWBOX_WIDTH_PORTRAIT = 400
@@ -141,7 +137,10 @@ export function Map({
     isUnlocked,
     componentProgress,
 }: MapProps) {
-    const { markComplete: markComponentComplete } = componentProgress
+    const {
+        markComplete: markComponentComplete,
+        saveData: saveComponentData,
+    } = componentProgress
     const isLandscape = useBreakpointValue({ base: false, md: true }) ?? false
 
     const [mapVisible, setMapVisible] = useState(false)
@@ -179,7 +178,12 @@ export function Map({
             completeAll()
 
             eras.forEach((era) => {
-                era.components.forEach((_, index) => {
+                era.components.forEach((component, index) => {
+                    // A skipped quiz should reveal its answer, not retain an old
+                    // wrong answer from a previous partial map session.
+                    if (component.type === "quiz")
+                        saveComponentData(era.start, index, null)
+
                     markComponentComplete(era.start, index)
                 })
             })
@@ -208,9 +212,9 @@ export function Map({
         [nodes, isUnlocked]
     )
 
-    // Fade the map in on initial display and whenever the map view is restored.
-    // closeEra and the popstate handler hide it before clearing selectedEra.
-    useEffect(() => {
+    // Fade the map in on initial display and every time the map view is restored.
+    // Fade the map in on initial display and whenever returning from an era.
+    useLayoutEffect(() => {
         if (selectedEra) return
 
         let secondRaf = 0
@@ -347,9 +351,6 @@ export function Map({
             `matrix(${zoom}, 0, 0, ${zoom}, ${translateX}, ${translateY})`
         )
 
-        // Start loading the era viewer while the map zoom animation runs.
-        void loadEraView().catch(() => undefined)
-
         setSelectedEra({ index, x: x, y: y })
         setIsZooming(true)
 
@@ -362,15 +363,15 @@ export function Map({
         const index = nodes.findIndex((node) => node.era.start === newlyUnlockedEra) - 1
 
         if (index < 0) {
-            const frame = requestAnimationFrame(() => setStampAnimation(true))
-            return () => cancelAnimationFrame(frame)
+            const stampFrame = requestAnimationFrame(() => setStampAnimation(true))
+            return () => cancelAnimationFrame(stampFrame)
         }
 
         const path = animatedEdgeRefs.current[index]
 
         if (!path) {
-            const frame = requestAnimationFrame(() => setStampAnimation(true))
-            return () => cancelAnimationFrame(frame)
+            const stampFrame = requestAnimationFrame(() => setStampAnimation(true))
+            return () => cancelAnimationFrame(stampFrame)
         }
 
         const duration = 1200
@@ -418,7 +419,7 @@ export function Map({
 
                 const box = boxRefs.current[i]
                 if (box) {
-                    box.style.transform = `translate(${x}px, ${y}px)`
+                    box.style.transform = `translate3d(${x}px, ${y}px, 0)`
                 }
             }
 
@@ -625,6 +626,7 @@ export function Map({
                                                     justifyContent="center"
                                                     cursor="pointer"
                                                     transition="box-shadow 0.3s, border-color 0.3s"
+                                                    style={{ willChange: "transform", backfaceVisibility: "hidden" }}
                                                     _hover={{
                                                         boxShadow: "0 0 25px 2px currentColor, inset 0 0 15px currentColor",
                                                     }}
@@ -664,9 +666,7 @@ export function Map({
 
             {selectedEra && !isZooming && (
                 <Box gridArea="content">
-                    <Suspense fallback={<Box w="full" minH="27rem" />}>
-                        {eraView}
-                    </Suspense>
+                    {eraView}
                 </Box>
             )}
         </Box>

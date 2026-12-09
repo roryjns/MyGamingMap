@@ -12,6 +12,18 @@ export type AnalyticsResponse = {
 
 export type MapAnalytics = {
     eras: Era[]
+    summaryJobId?: string | null
+}
+
+export type EraSummaryJobResponse = {
+    status: "pending" | "processing" | "completed" | "failed"
+    results: EraSummaryUpdate[] | null
+}
+
+export type EraSummaryUpdate = {
+    start: string
+    label: string
+    summary: string
 }
 
 export type Era = {
@@ -138,16 +150,57 @@ export type QuizEraComponent = EraComponentBase & {
 export type SummaryEraComponent = EraComponentBase & {
     type: "summary"
     summary: string
+    /** Frontend-only state while the asynchronous summary job is running. */
+    isGenerating?: boolean
 }
 
 export type HallOfFameAnalytics = {
-    hundredHourClub: CountdownEntry[] | null
-    longestRunningGames: CountdownEntry[] | null
-    topDevelopers: CountdownEntry[] | null
-    topPublishers: CountdownEntry[] | null
-    topFranchises: CountdownEntry[] | null
-    mostPlayedPerGenre: CalloutEntry[] | null
-    mostPlayedPerReleaseYear: CalloutEntry[] | null
+    hundredHourClub: HourClubAnalytics
+    twoHundredHourClub: HourClubAnalytics | null
+    threeHundredHourClub: HourClubAnalytics | null
+    topDevelopers: HallOfFameEntityRankings
+    topPublishers: HallOfFameEntityRankings
+    topFranchises: HallOfFameEntityRankings
+    mostPlayedPerReleaseYear: MostPlayedGamePerReleaseYear[]
+}
+
+export type HourClubAnalytics = {
+    combinedPlatforms: HallOfFameGameEntry[]
+    separatePlatforms: HallOfFameGameEntry[]
+}
+
+export type HallOfFameGameEntry = {
+    name: string
+    imageUrl: string | null
+    hoursPlayed: number
+    playtimeSharePercentage: number
+    platforms: string[]
+}
+
+export type HallOfFameEntityRankings = {
+    byHoursPlayed: HallOfFameEntityEntry[]
+    byGamesPlayed: HallOfFameEntityEntry[]
+}
+
+export type HallOfFameEntityEntry = {
+    rank: number
+    name: string
+    hoursPlayed: number
+    gamesPlayed: number
+    representativeGameName: string
+    imageUrl: string | null
+}
+
+export type MostPlayedGamePerReleaseYear = {
+    year: number
+    game: MostPlayedGameEntry
+}
+
+export type MostPlayedGameEntry = {
+    name: string
+    imageUrl: string | null
+    hoursPlayed: number
+    platforms: string[]
 }
 
 export type TierListAnalytics = {

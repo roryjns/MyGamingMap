@@ -6,6 +6,9 @@ namespace MyGamingMap.API.Models.DTOs;
 public class Map
 {
     public List<Era> Eras { get; set; } = [];
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? SummaryJobId { get; set; }
 }
 
 public class Era

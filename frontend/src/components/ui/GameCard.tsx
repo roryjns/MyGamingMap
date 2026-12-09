@@ -1,8 +1,8 @@
 import { Box, Button, Flex, Text, Image } from "@chakra-ui/react"
 import { useState } from "react"
 import { FaClock, FaPlay, FaCalendarDays, FaTrophy } from "react-icons/fa6"
-import { IoGameController } from "react-icons/io5";
-import { MdTimeline } from "react-icons/md";
+import { IoGameController } from "react-icons/io5"
+import { MdTimeline } from "react-icons/md"
 import type { Stat } from "../../types/analytics"
 export type { Stat } from "../../types/analytics"
 import ps4Logo from "../../assets/PS4 Logo.png"
@@ -89,10 +89,20 @@ export function GameCard({
             display="block"
             flexShrink={0}
             className={className}
+            bg="transparent"
+            border="none"
+            boxShadow="none"
             style={{ perspective: "1000px" }}
             onClick={handleCardClick}
-            disabled={!isDealt || isFlipped || !canReveal}
+            aria-disabled={!isDealt || isFlipped || !canReveal}
+            tabIndex={isDealt && !isFlipped && canReveal ? 0 : -1}
+            pointerEvents={isDealt ? "auto" : "none"}
             aria-label={`Reveal ${label}`}
+            _focus={{
+                bg: "transparent",
+                border: "none",
+                boxShadow: "none",
+            }}
             _focusVisible={{
                 outline: "3px solid",
                 outlineColor: "blue.300",
@@ -103,9 +113,14 @@ export function GameCard({
             transform={isDealt ? "translateY(0)" : "translateY(30px)"}
             transition="opacity 0.15s ease-out, transform 0.15s ease-out"
             cursor={isDealt && !isFlipped && canReveal ? "pointer" : "default"}
-            _hover={isDealt && !isFlipped && canReveal ? {
+            // Keep the lift interaction available on both card faces.
+            _hover={isDealt ? {
+                bg: "transparent",
+                border: "none",
+                boxShadow: "none",
                 transform: "translateY(-5px)",
             } : undefined}
+            _active={{ bg: "transparent", border: "none", boxShadow: "none" }}
         >
             <Box
                 w="100%"
@@ -158,6 +173,9 @@ export function GameCard({
                 >
                     <Box
                         position="relative"
+                        display="flex"
+                        flexDirection="column"
+                        boxSizing="border-box"
                         w="100%"
                         h="100%"
                         borderRadius="xl"
@@ -193,7 +211,7 @@ export function GameCard({
                             w="100%"
                             h="173px"
                             position="relative"
-                            bg="black"
+                            bg="#0b163d"
                             overflow="hidden"
                             flexShrink={0}
                         >
@@ -201,6 +219,8 @@ export function GameCard({
                                 <Image
                                     src={imageSrc}
                                     alt={label}
+                                    position="absolute"
+                                    inset={0}
                                     display="block"
                                     w="100%"
                                     h="100%"
@@ -231,10 +251,36 @@ export function GameCard({
                                 bg="linear-gradient(to top, #0b163d 0%, #0b163d00 100%)"
                                 pointerEvents="none"
                             />
+                            {/* Opaque bridge conceals sub-pixel gaps where the two
+                                independently composited regions meet during a flip. */}
+                            <Box
+                                position="absolute"
+                                bottom={0}
+                                left={0}
+                                right={0}
+                                h="4px"
+                                bg="#0b163d"
+                                zIndex={2}
+                                pointerEvents="none"
+                            />
                         </Box>
 
                         {/* Content */}
-                        <Flex direction="column" px={1} py={2} h="100px" justify="center" align="center" color="white" gap={1}>
+                        <Flex
+                            flex="1"
+                            minH={0}
+                            mt="-1px"
+                            position="relative"
+                            zIndex={1}
+                            direction="column"
+                            px={1}
+                            py={2}
+                            justify="center"
+                            align="center"
+                            color="white"
+                            bg="#0b163d"
+                            gap={1}
+                        >
                             <Text fontWeight="bold" textAlign="center" lineClamp={2} fontSize="sm" lineHeight="1.3" w="100%">
                                 {label}
                             </Text>

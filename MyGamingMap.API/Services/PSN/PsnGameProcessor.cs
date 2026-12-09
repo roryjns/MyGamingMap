@@ -43,6 +43,8 @@ public sealed class PsnGameProcessor
         "Amazon Freevee",
         "Animax",
         "HBO Max",
+        "HBO GO",
+        "Hulu",
         "PlayStationVR Demo Disc",
         "PlayStation Home"
     };

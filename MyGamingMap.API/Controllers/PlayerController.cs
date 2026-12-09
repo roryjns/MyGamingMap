@@ -2,15 +2,20 @@ using Microsoft.AspNetCore.Mvc;
 using MyGamingMap.API.Services;
 using MyGamingMap.API.Exceptions;
 using MyGamingMap.API.Models.Requests;
+using MyGamingMap.API.Services.EraSummaries;
 
 namespace MyGamingMap.API.Controllers;
 
 [ApiController]
 [Route("api")]
-public class PlayerController(PlayerService playerService, RateLimiter rateLimiter) : ControllerBase
+public class PlayerController(
+    PlayerService playerService,
+    RateLimiter rateLimiter,
+    EraSummaryCacheService summaryCache) : ControllerBase
 {
     private readonly PlayerService playerService = playerService;
     private readonly RateLimiter rateLimiter = rateLimiter;
+    private readonly EraSummaryCacheService summaryCache = summaryCache;
 
     [HttpGet("{username}/analytics")]
     public async Task<IActionResult> GetAnalytics(string username)
@@ -80,6 +85,16 @@ public class PlayerController(PlayerService playerService, RateLimiter rateLimit
         {
             rateLimiter.ReleaseUsernameLock(username);
         }
+    }
+
+    [HttpGet("summary-jobs/{jobId:guid}")]
+    public async Task<IActionResult> GetSummaryJob(Guid jobId)
+    {
+        var job = await summaryCache.GetJobAsync(jobId, HttpContext.RequestAborted);
+        if (job is null)
+            return NotFound(new { message = "Summary-generation job was not found." });
+
+        return Ok(job);
     }
 
     [HttpGet("benchmark-test")]

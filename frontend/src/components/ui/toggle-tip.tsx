@@ -35,12 +35,22 @@ export const ToggleTip = React.forwardRef<HTMLDivElement, ToggleTipProps>(
         <ChakraPopover.Trigger asChild>{children}</ChakraPopover.Trigger>
         <Portal disabled={!portalled} container={portalRef}>
           <ChakraPopover.Positioner>
+            {/* bg.panel is not defined by this app's overridden bg semantic tokens,
+                so use solid colour-mode-aware surfaces instead. */}
             <ChakraPopover.Content
               width="auto"
-              px="2"
-              py="1"
+              maxW="xs"
+              px="3"
+              py="2"
               textStyle="xs"
-              rounded="sm"
+              rounded="md"
+              bg="#edf0f4"
+              _dark={{ bg: "#000b20" }}
+              color="fg"
+              borderWidth="1px"
+              borderColor="border"
+              boxShadow="lg"
+              zIndex="popover"
               ref={ref}
               {...contentProps}
             >

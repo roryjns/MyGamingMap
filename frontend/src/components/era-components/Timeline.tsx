@@ -37,6 +37,17 @@ export function Timeline({
         }
     }, [isActive, isCompleted, months.length, onComplete])
 
+    // Reset while hidden and replay the staggered entrance on every activation.
+    // Scheduling the state update on the next frame also avoids a synchronous
+    // state update inside the effect.
+    useEffect(() => {
+        const frame = window.requestAnimationFrame(() => {
+            setHasDealt(isActive)
+        })
+
+        return () => window.cancelAnimationFrame(frame)
+    }, [isActive])
+
     useEffect(() => {
         if (!isActive) return
 
@@ -61,14 +72,14 @@ export function Timeline({
                 minW={isMobile ? 0 : "120px"}
                 flexShrink={0}
                 opacity={hasDealt ? 1 : 0}
-                transform={hasDealt ? "translateY(0)" : "translateY(20px)"}
+                transform={hasDealt ? "scale(1)" : "scale(0.96)"}
                 transition="opacity 0.4s ease-out, transform 0.4s ease-out"
-                style={{ transitionDelay: `${index * 50}ms` }}
+                style={{ transitionDelay: hasDealt ? `${index * 50}ms` : "0ms" }}
             >
                 {/* Notch + month label */}
                 <Flex
-                    direction={isMobile ? "row" : "column"}   // ← was "column"
-                    align={isMobile ? "center" : "center"}
+                    direction={isMobile ? "row" : "column"}
+                    align="center"
                     gap={isMobile ? 2 : 1}
                     minW={isMobile ? "64px" : undefined}
                 >
@@ -89,25 +100,25 @@ export function Timeline({
                     <SimpleGrid
                         columns={isMobile ? 3 : cols}
                         gap={2}
-                        flex={isMobile ? "1" : undefined}      // ← on mobile, take the remaining width
+                        flex={isMobile ? "1" : undefined}
                         w="100%"
                         maxW={isMobile ? undefined : "120px"}
                     >
                         {games.map((game, i) => (
                             <Box
-    key={`${game.name}-${i}`}
-    borderRadius="sm"
-    overflow="hidden"
-    bg="black"
-    aspectRatio={3 / 4}
-    title={game.name}
-    transition="transform 0.25s ease, box-shadow 0.25s ease"
-    _hover={{
-        transform: "translateY(-3px)",
-        boxShadow: "md",
-        zIndex: 2,
-    }}
->
+                                key={`${game.name}-${i}`}
+                                borderRadius="sm"
+                                overflow="hidden"
+                                bg="black"
+                                aspectRatio={3 / 4}
+                                title={game.name}
+                                transition="transform 0.25s ease, box-shadow 0.25s ease"
+                                _hover={hasDealt ? {
+                                    transform: "translateY(-5px)",
+                                    boxShadow: "md",
+                                    zIndex: 2,
+                                } : undefined}
+                            >
                                 {game.imageUrl ? (
                                     <Image
                                         src={game.imageUrl.startsWith("https")
@@ -137,7 +148,7 @@ export function Timeline({
     if (!isMobile) {
         // Landscape: row, space-between, line behind the notches.
         return (
-            <Box w="100%" color={color} py={5}>
+            <Box w="100%" color={color} py={5} overflow="clip">
                 <Box position="relative" w="100%" px={8}>
                     <Box
                         position="absolute"
@@ -159,7 +170,7 @@ export function Timeline({
 
     // Portrait: column, space-between, vertical line to the left of the notches.
     return (
-        <Box position="relative" w="100%" pt={2}>
+        <Box position="relative" w="100%" pt={2} overflow="clip">
             <Box
                 position="absolute"
                 top={0}

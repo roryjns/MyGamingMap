@@ -1,34 +1,52 @@
 namespace MyGamingMap.API.Services.EraSummaries;
 
+/// <summary>
+/// Compact, pattern-led facts used to name and narrate a map era.
+/// This is an internal prompt model, not an API DTO.
+/// </summary>
 public sealed class EraFacts
 {
     public required DateTime Start { get; init; }
     public required DateTime End { get; init; }
     public required int MonthCount { get; init; }
 
-    public required int DistinctGamesPlayed { get; init; }
-    public int Platinums { get; init; }
-    public required double EstimatedPlaytime { get; init; }
-    public List<string> DominantGames { get; init; } = []; // >45% of estimated playtime
+    public required int GameStartCount { get; init; }
+    public required double GamesPerMonth { get; init; }
+    public required double HoursPerMonth { get; init; }
+    public required double MedianHoursPerGame { get; init; }
 
-    /// Share of EstimatedPlaytime taken by DominantGames[0].
-    /// 0.0–1.0. Null when DominantGames is empty.
-    public double? DominantGameShare { get; init; }
+    public required int CompletedGameCount { get; init; }
+    public required int HundredPercentCount { get; init; }
+    public required int PlatinumCount { get; init; }
 
-    // Fraction of months in this era during which the dominant game was played.
-    // 1.0 = every month. Null when DominantGames is empty.
-    public double? DominantGameMonthCoverage { get; init; }
+    public required int SingleDayGameCount { get; init; }
+    public required double SingleDayShare { get; init; }
 
-    public List<string> OtherTopGames { get; init; } = []; // >20% of estimated playtime
-    public List<string> TopDevelopers { get; init; } = []; // >60% of estimated playtime
-    public List<string> TopFranchises { get; init; } = []; // >40% of estimated playtime
-    public required string EstimatedPlatformMix { get; init; } // e.g. PS4 only, PS5 mostly, balance of PS4 and PS5
-    public string LongestNewGameDrought { get; init; } = "None"; // e.g. "95 days (Feb-May 2018)"
-    public List<string> PlatinumGames { get; init; } = []; // top 5 by playtime
-    public List<string> HundredPercentGames { get; init; } = []; // top 5 by playtime
+    public required int KnownReleaseDateGameCount { get; init; }
+    public required int BackCatalogueGameCount { get; init; }
+    public required int NearReleaseGameCount { get; init; }
+    public double? BackCatalogueShare { get; init; }
+    public string? BackCatalogueProfile { get; init; }
 
-    // top 2 games with ReviewRating >= 85 AND ReviewCount >= 500,
-    public List<string> AcclaimedTitles { get; init; } = [];
+    // Title information is retained for genuine outlier eras and transitions,
+    // not used as the default basis for every label.
+    public List<GameFocusFact> TopGames { get; init; } = [];
+    public List<string> Genres { get; init; } = [];
+    public List<string> Franchises { get; init; } = [];
+    public List<string> Platforms { get; init; } = [];
 
-    public List<string> TopAbandonedTitles { get; init; } = []; // top 2
+    public NewGameGapFact? NewGameGap { get; init; }
+}
+
+public sealed class GameFocusFact
+{
+    public required string Name { get; init; }
+    public required string ShareBand { get; init; }
+}
+
+public sealed class NewGameGapFact
+{
+    public required string Length { get; init; }
+    public string? PreviousGame { get; init; }
+    public string? NextGame { get; init; }
 }

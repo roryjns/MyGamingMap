@@ -1,7 +1,8 @@
 import { Box, Button, SimpleGrid } from "@chakra-ui/react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { GridCard } from "../ui/GridCard"
 import type { GridEntry } from "../../types/analytics"
+import type { Stat } from "../ui/GameCard"
 
 export type GridProps = {
     entries: GridEntry[]
@@ -12,6 +13,13 @@ export type GridProps = {
 }
 
 const PAGE_SIZE = 48
+const EMPTY_DEALT = new Set<number>()
+
+type GridState = {
+    entries: GridEntry[]
+    visibleCount: number
+    dealt: Set<number>
+}
 
 export function Grid({
     entries,
@@ -20,8 +28,17 @@ export function Grid({
     onComplete,
     color = "brand.yellow"
 }: GridProps) {
-    const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
-    const [dealt, setDealt] = useState<Set<number>>(new Set())
+    const [gridState, setGridState] = useState<GridState>(() => ({
+        entries,
+        visibleCount: PAGE_SIZE,
+        dealt: new Set(),
+    }))
+
+    const hasCurrentEntries = gridState.entries === entries
+    const visibleCount = hasCurrentEntries ? gridState.visibleCount : PAGE_SIZE
+    const dealt = hasCurrentEntries ? gridState.dealt : EMPTY_DEALT
+
+    const previousActive = useRef(false)
 
     // Complete the component when it becomes active.
     useEffect(() => {
@@ -29,6 +46,21 @@ export function Grid({
             onComplete?.()
         }
     }, [isActive, isCompleted, entries?.length, onComplete])
+
+    // Reset the first page animation every time the component becomes active.
+    // New entries are already treated as a fresh list by the derived state above.
+    useEffect(() => {
+        const becameActive = isActive && !previousActive.current
+        previousActive.current = isActive
+
+        if (becameActive) {
+            setGridState(prev => ({
+                ...prev,
+                visibleCount: PAGE_SIZE,
+                dealt: new Set(),
+            }))
+        }
+    }, [isActive])
 
     // Animate cards that haven't been dealt yet.
     useEffect(() => {
@@ -45,12 +77,15 @@ export function Grid({
 
         const timers = toDeal.map((index, order) =>
             setTimeout(() => {
-                setDealt(prev => {
-                    if (prev.has(index)) return prev
+                setGridState(prev => {
+                    const current = prev.entries === entries
+                        ? prev
+                        : { entries, visibleCount: PAGE_SIZE, dealt: EMPTY_DEALT }
+                    if (current.dealt.has(index)) return current
 
-                    const next = new Set(prev)
+                    const next = new Set(current.dealt)
                     next.add(index)
-                    return next
+                    return { ...current, dealt: next }
                 })
             }, order * 10)
         )
@@ -79,6 +114,22 @@ export function Grid({
             >
                 {visibleEntries.map((game, index) => {
                     const isDealt = dealt.has(index)
+                    const legacyGame = game as GridEntry & {
+                        Stat?: GridEntry["stat"]
+                        stats?: GridEntry["stat"][] | null
+                        Stats?: GridEntry["stat"][] | null
+                    }
+                    const rawStat = (game.stat ?? legacyGame.Stat ?? legacyGame.stats?.[0] ?? legacyGame.Stats?.[0]) as
+                        | (Stat & { Label?: string | null; Value?: number; Unit?: string })
+                        | null
+                        | undefined
+                    const stat = rawStat
+                        ? {
+                            label: rawStat.label ?? rawStat.Label ?? null,
+                            value: rawStat.value ?? rawStat.Value ?? 0,
+                            unit: rawStat.unit ?? rawStat.Unit ?? "",
+                        }
+                        : null
 
                     return (
                         <Box
@@ -91,7 +142,9 @@ export function Grid({
                                 label={game.label}
                                 imageUrl={game.imageUrl}
                                 platform={game.platform}
-                                stat={game.stat}
+                                stat={stat}
+                                imageLoading={index < 16 ? "eager" : "lazy"}
+                                imageFetchPriority={index < 8 ? "high" : "auto"}
                                 platinumEarned={game.platinumEarned}
                                 hundredPercentEarned={game.hundredPercentEarned}
                                 color={color}
@@ -106,7 +159,18 @@ export function Grid({
                     <Button
                         variant="outline"
                         onClick={() =>
-                            setVisibleCount(c => Math.min(c + PAGE_SIZE, entries.length))
+                            setGridState(prev => {
+                                const current = prev.entries === entries
+                                    ? prev
+                                    : { entries, visibleCount: PAGE_SIZE, dealt: EMPTY_DEALT }
+                                return {
+                                    ...current,
+                                    visibleCount: Math.min(
+                                        current.visibleCount + PAGE_SIZE,
+                                        entries.length
+                                    ),
+                                }
+                            })
                         }
                         borderRadius="full"
                         borderWidth="2px"

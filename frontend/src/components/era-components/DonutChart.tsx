@@ -1,7 +1,7 @@
 import { Box, Flex, Text } from "@chakra-ui/react"
 import { Chart, useChart } from "@chakra-ui/charts"
 import { PieChart, Pie, Sector, Tooltip } from "recharts"
-import { useEffect, useState } from "react"
+import { useEffect } from "react"
 import type { ChartEntry } from "../../types/analytics"
 
 export type DonutChartProps = {
@@ -44,8 +44,6 @@ export function DonutChart({
     isCompleted,
     onComplete
 }: DonutChartProps) {
-    const [animationStarted, setAnimationStarted] = useState(false)
-
     useEffect(() => {
         if (isActive && !isCompleted && entries?.length) {
             onComplete()
@@ -55,7 +53,7 @@ export function DonutChart({
     const data = (entries || []).map((entry, index) => ({
         ...entry,
         // If the backend provided a color, use it. Otherwise, use our custom mapper.
-        color: getChartColor(entry.label, index)
+        color: (entry as any).color || getChartColor(entry.label, index)
     }))
 
     const chart = useChart({
@@ -72,7 +70,7 @@ export function DonutChart({
             w="100%"
             color="fg"
         >
-            <Box boxSize="280px" flexShrink={0} opacity={animationStarted ? 1 : 0} transition="opacity 0.1s ease">
+            <Box boxSize="280px" flexShrink={0} opacity={isActive ? 1 : 0} transition="opacity 0.1s ease">
                 <Chart.Root chart={chart} h="100%" w="100%">
                     <PieChart responsive >
                         <Pie
@@ -86,11 +84,10 @@ export function DonutChart({
                             stroke="var(--chakra-colors-border)"
                             strokeWidth={1}
                             paddingAngle={0.5} // Adds a small gap between slices
-                                isAnimationActive={isActive}
+                            isAnimationActive={isActive}
 
                             animationDuration={800}
                             animationBegin={0}
-                            onAnimationStart={() => setAnimationStarted(true)}
                             shape={(props) => (
                                 <Sector
                                     {...props}
@@ -108,7 +105,8 @@ export function DonutChart({
 
                                 return (
                                     <Box
-                                        bg="bg.panel"
+                                        bg="#000b20"
+                                        _light={{ bg: "#edf0f4" }}
                                         borderWidth="1px"
                                         borderColor="border"
                                         borderRadius="md"

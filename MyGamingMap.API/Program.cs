@@ -82,6 +82,9 @@ builder.Services.AddSingleton<IChatClient>(sp =>
 });
 
 builder.Services.AddSingleton<IEraSummaryService, LlmEraSummaryService>();
+builder.Services.AddScoped<EraSummaryCacheService>();
+builder.Services.AddSingleton<EraSummaryWorkQueue>();
+builder.Services.AddHostedService<EraSummaryBackgroundService>();
 
 // PSN configuration
 builder.Services.Configure<PsnOptions>(

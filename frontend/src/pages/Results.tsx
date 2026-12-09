@@ -78,7 +78,7 @@ export default function Results({
                 )}
 
                 {activeTab === "hall-of-fame" && (
-                    <HallOfFame />
+                    <HallOfFame data={analytics.hallOfFame} />
                 )}
 
                 {activeTab === "tier-list" && analytics.tierList && (

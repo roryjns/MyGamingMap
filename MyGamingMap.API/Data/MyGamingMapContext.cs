@@ -13,6 +13,8 @@ public class MyGamingMapContext(DbContextOptions<MyGamingMapContext> options) : 
 
     public DbSet<FailedLookup> FailedLookups { get; set; }
 
+    public DbSet<EraSummaryCacheEntry> EraSummaryCacheEntries { get; set; }
+
     public DbSet<Franchise> Franchises { get; set; }
 
     public DbSet<GameEngine> GameEngines { get; set; }
@@ -52,6 +54,35 @@ public class MyGamingMapContext(DbContextOptions<MyGamingMapContext> options) : 
         modelBuilder.Entity<FailedLookup>()
             .HasIndex(f => new { f.Name, f.Platform })
             .IsUnique();
+
+        modelBuilder.Entity<EraSummaryCacheEntry>(entity =>
+        {
+            entity.ToTable("era_summary_cache");
+
+            entity.HasKey(entry => entry.MapHash)
+                .HasName("pk_era_summary_cache");
+
+            entity.Property(entry => entry.MapHash)
+                .HasMaxLength(64)
+                .IsRequired();
+
+            entity.HasIndex(entry => entry.JobId)
+                .IsUnique()
+                .HasDatabaseName("ix_era_summary_cache_job_id");
+
+            entity.Property(entry => entry.Status)
+                .HasMaxLength(16)
+                .IsRequired();
+
+            entity.Property(entry => entry.ResultsJson)
+                .HasColumnType("jsonb");
+
+            entity.Property(entry => entry.CreatedAt)
+                .HasColumnType("timestamp with time zone");
+
+            entity.Property(entry => entry.UpdatedAt)
+                .HasColumnType("timestamp with time zone");
+        });
 
         modelBuilder.Entity<Franchise>()
             .HasIndex(f => f.Name)

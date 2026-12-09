@@ -4,14 +4,26 @@ using MyGamingMap.API.Services.EraSummaries;
 
 namespace MyGamingMap.API.Services;
 
-public class MapService(IEraSummaryService summariser, ILogger<MapService> logger)
+public class MapService(
+    EraSummaryCacheService summaryCache,
+    EraSummaryWorkQueue summaryWorkQueue,
+    IConfiguration configuration,
+    ILogger<MapService> logger)
 {
-    private readonly IEraSummaryService _summariser = summariser;
+    private readonly EraSummaryCacheService _summaryCache = summaryCache;
+    private readonly EraSummaryWorkQueue _summaryWorkQueue = summaryWorkQueue;
     private readonly ILogger<MapService> _logger = logger;
+    private readonly bool _generateEraSummaries =
+        configuration.GetValue<bool>("Map:GenerateEraSummaries");
+    private readonly int _summaryCacheVersion =
+        configuration.GetValue<int>("Map:SummaryCacheVersion", 1);
 
-    public async Task<Map> GetMapAsync(List<EnrichedPlayerGame> enrichedGames, List<EnrichedPlayerGame> distinctGames,
-    CancellationToken ct = default)
+    public async Task<Map> BuildMapAsync(
+        List<EnrichedPlayerGame> enrichedGames,
+        List<EnrichedPlayerGame> distinctGames,
+        CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var monthlyAnalytics = CalculateMonthlyAnalytics(enrichedGames);
 
         // Build, prune, smooth and normalise the monthly feature matrix
@@ -58,18 +70,19 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
             {
                 Eras =
                 [
-                    new() {
-                Start = normalized.Months[0],
-                End   = normalized.Months[^1],
-            }
+                    new()
+                    {
+                        Start = normalized.Months[0],
+                        End = normalized.Months[^1].AddMonths(1),
+                        MonthCount = nMonths,
+                    }
                 ]
             };
 
             var singleEraAnalytics = CalculateEraAnalytics(
                 singleEra, enrichedGames, distinctGames);
 
-            return await PopulateMapAsync(
-                singleEra, singleEraAnalytics, _summariser, _logger, ct);
+            return await PopulateMapAsync(singleEra, singleEraAnalytics, ct);
         }
 
         if (nMonths <= 12) minEraMonths = 3;
@@ -162,8 +175,8 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
             // two small eras were adjacent), repeat, or accept the result.
         }
         // Determine map components (quiz questions etc) for each era based on the era analytics
-        map = await PopulateMapAsync(map, eraAnalytics, _summariser, _logger, ct);
-        return map;
+        ct.ThrowIfCancellationRequested();
+        return await PopulateMapAsync(map, eraAnalytics, ct);
     }
 
     private sealed class MonthlyGameBucket
@@ -753,6 +766,10 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
             }
 
             var mergedGamesStarted = EnrichedGameHelper.MergeByConceptId(gamesStartedInEra);
+            era.GamesPerMonth = era.MonthCount > 0
+                ? mergedGamesStarted.Count / (double)era.MonthCount
+                : 0;
+
             var longTailStarts = longTailGames
                 .Where(game =>
                     game.PlayerGame.FirstPlayed!.Value >= era.Start &&
@@ -854,13 +871,10 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
             target.Add(category);
     }
 
-    private static async Task<Map> PopulateMapAsync(
-    Map map,
-    List<EraAnalytics> eraAnalytics,
-    IEraSummaryService summariser,
-    ILogger logger,
-    CancellationToken ct,
-    bool useLlm = false)
+    private async Task<Map> PopulateMapAsync(
+        Map map,
+        List<EraAnalytics> eraAnalytics,
+        CancellationToken ct)
     {
         var pairs = map.Eras
             .Zip(eraAnalytics, (era, analytics) => (era, analytics))
@@ -870,7 +884,7 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
 
         if (selected.Count == 0)
         {
-            logger.LogWarning("SelectDiverse returned 0, falling back to per-era selection");
+            _logger.LogWarning("SelectDiverse returned 0, falling back to per-era selection");
             foreach (var era in map.Eras)
                 era.Components = [];
             foreach (var (era, analytics) in pairs)
@@ -886,44 +900,68 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
 
         SpaceOutComponents(map.Eras);
 
-        if (!useLlm)
-        {
-            AppendSummaries(map.Eras);
+        // Facts are the canonical, summary-relevant representation of this map.
+        // Hash them regardless of the development generation switch so an
+        // existing database entry can still be reused without calling OpenAI.
+        var factsList = pairs
+            .Select(pair => EraFactsBuilder.Build(pair.analytics))
+            .ToList();
+
+        // Always include the summary component in the initial response. A cache
+        // hit replaces its placeholder text immediately; a cache miss can be
+        // populated later by the background job.
+        AppendSummaries(map.Eras);
+
+        if (factsList.Count == 0)
             return map;
-        }
 
-        // Build facts for every era
-        foreach (var (era, analytics) in pairs)
-            era.Facts = EraFactsBuilder.Build(analytics);
+        var mapHash = EraSummaryMapHasher.Compute(
+            factsList,
+            _summaryCacheVersion);
 
-        var factsList = pairs.Select(p => p.era.Facts!).ToList();
+        var lookup = await _summaryCache.GetOrStartAsync(
+            mapHash,
+            factsList.Select(fact => fact.Start).ToList(),
+            _generateEraSummaries,
+            ct);
 
-        IReadOnlyList<(string Label, string Summary)?> results;
-        try
+        if (lookup.CachedResults is not null)
         {
-            results = await summariser.SummariseAllAsync(factsList, ct);
+            ApplySummaryUpdates(map, lookup.CachedResults);
+            _logger.LogInformation(
+                "Loaded cached era summaries for map {MapHash} ({EraCount} eras)",
+                mapHash,
+                lookup.CachedResults.Count);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        else if (lookup.JobId is { } jobId)
         {
-            logger.LogError(ex,
-                "Batch summariser threw for {Count} eras; leaving them unsummarised",
-                factsList.Count);
-            results = Enumerable.Repeat<(string, string)?>(null, factsList.Count).ToList();
-        }
+            map.SummaryJobId = jobId;
 
-        // Write the LLM results onto each era. A null result (invalid or failed
-        // summarisation) leaves the era's default Label/Summary in place.
-        for (var i = 0; i < pairs.Count; i++)
-        {
-            var (era, _) = pairs[i];
-            if (results[i] is { } r)
+            if (lookup.ShouldEnqueue &&
+                !_summaryWorkQueue.TryEnqueue(new EraSummaryWorkItem(jobId, mapHash, factsList)))
             {
-                era.Label = r.Label;
-                era.Summary = r.Summary;
+                await _summaryCache.MarkFailedAsync(mapHash, jobId, CancellationToken.None);
+                _logger.LogWarning(
+                    "Could not queue era-summary generation for map {MapHash}, job {JobId}; the queue is full",
+                    mapHash,
+                    jobId);
+            }
+            else if (lookup.ShouldEnqueue)
+            {
+                _logger.LogInformation(
+                    "Queued era-summary generation for map {MapHash}, job {JobId} ({EraCount} eras)",
+                    mapHash,
+                    jobId,
+                    factsList.Count);
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "Reusing in-progress era-summary job {JobId} for map {MapHash}",
+                    jobId,
+                    mapHash);
             }
         }
-
-        AppendSummaries(map.Eras);
 
         return map;
     }
@@ -998,5 +1036,34 @@ public class MapService(IEraSummaryService summariser, ILogger<MapService> logge
                 Description = $"{era.Start:MMM yyyy} - {era.End.AddMonths(-1):MMM yyyy}",
                 Summary = era.Summary,
             });
+    }
+
+    private static void ApplySummaryUpdates(
+        Map map,
+        IReadOnlyList<EraSummaryUpdate> updates)
+    {
+        var byStart = updates.ToDictionary(
+            update => (update.Start.Year, update.Start.Month));
+
+        foreach (var era in map.Eras)
+        {
+            if (!byStart.TryGetValue((era.Start.Year, era.Start.Month), out var update))
+                continue;
+
+            era.Label = update.Label;
+            era.Summary = update.Summary;
+
+            var summaryIndex = era.Components.FindIndex(component => component is SummaryComponent);
+            if (summaryIndex < 0)
+                continue;
+
+            var existing = (SummaryComponent)era.Components[summaryIndex];
+            era.Components[summaryIndex] = new SummaryComponent
+            {
+                Title = update.Label,
+                Description = existing.Description,
+                Summary = update.Summary,
+            };
+        }
     }
 }

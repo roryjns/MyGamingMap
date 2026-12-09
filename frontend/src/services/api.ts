@@ -1,4 +1,4 @@
-import type { AnalyticsResponse } from "../types/analytics"
+import type { AnalyticsResponse, EraSummaryJobResponse } from "../types/analytics"
 
 const API_BASE_URL = (
     import.meta.env.VITE_API_BASE_URL || "http://localhost:5199/api"
@@ -53,6 +53,22 @@ export async function fetchAnalytics(username: string): Promise<AnalyticsRespons
     }
 
     return await response.json() as AnalyticsResponse
+}
+
+export async function fetchEraSummaryJob(jobId: string): Promise<EraSummaryJobResponse> {
+    const response = await fetch(
+        `${API_BASE_URL}/summary-jobs/${encodeURIComponent(jobId)}`
+    )
+
+    if (!response.ok) {
+        const fallbackMessage = response.status === 404
+            ? "The summary-generation job could not be found."
+            : `Summary status request failed (${response.status})`
+
+        throw await createApiError(response, fallbackMessage)
+    }
+
+    return await response.json() as EraSummaryJobResponse
 }
 
 export async function updateNpsso(npsso: string): Promise<void> {
