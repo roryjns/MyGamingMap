@@ -103,62 +103,128 @@ public class IGDBService
             useDatabase: true,
             cancellationToken: cancellationToken);
 
-#if DEBUG
-        // Keep the full enrichment snapshot available during development only.
-        // Writing it on every production request adds avoidable disk I/O.
-        await File.WriteAllTextAsync(
-            "enriched_games.json",
-            JsonSerializer.Serialize(result.EnrichedGames, JsonOptions),
-            cancellationToken);
-#endif
-
         cancellationToken.ThrowIfCancellationRequested();
         return result.EnrichedGames;
     }
 
     private async Task<IGDBMatchResult> GetIGDBGamesInternal(
-        List<PlayerGame> playerGames,
-        bool useDatabase = true,
-        CancellationToken cancellationToken = default)
+    List<PlayerGame> playerGames,
+    bool useDatabase = true,
+    CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
         var stopwatch = Stopwatch.StartNew();
+        var stageTimer = Stopwatch.StartNew();
 
-        // Stage 1: Remove known failures. Partition in one pass so each PSN
-        // game's lookup key is formatted and checked only once.
-        var failedLookupKeys = useDatabase
-            ? await databaseService.GetFailedLookupKeys(cancellationToken)
-            : [];
         var originalPlayerGameCount = playerGames.Count;
-
-        var gamesToLookup = new List<PlayerGame>(originalPlayerGameCount);
+        var gamesToLookup = playerGames;
         var enrichedGames = new List<EnrichedPlayerGame>();
-        var skippedFailedLookups = 0;
 
-        foreach (var playerGame in playerGames)
+        int databaseHits = 0;
+        int nameLookups = 0;
+        int conceptLookups = 0;
+        int unmatchedGames = 0;
+        int skippedFailedLookups = 0;
+
+        // Stage 1: Database mapping lookup
+        var databaseMatches = new List<(PlayerGame PlayerGame, long IGDBId)>();
+        var unmatchedAfterDatabase = new List<PlayerGame>();
+
+        if (useDatabase)
         {
-            var lookupKey = $"{playerGame.Name}|{playerGame.Platform}";
+            var databaseIdsByPlayerGame = await databaseService.GetIGDBIds(
+                gamesToLookup,
+                cancellationToken);
 
-            if (useDatabase && failedLookupKeys.Contains(lookupKey))
+            stageTimer.Restart();
+
+            foreach (var playerGame in gamesToLookup)
             {
-                skippedFailedLookups++;
-                enrichedGames.Add(new EnrichedPlayerGame
+                if (databaseIdsByPlayerGame.TryGetValue(playerGame, out var igdbId))
+                    databaseMatches.Add((playerGame, igdbId));
+                else
+                    unmatchedAfterDatabase.Add(playerGame);
+            }
+
+            var databaseGameIds = databaseMatches
+                .Select(x => x.IGDBId)
+                .Distinct()
+                .ToList();
+
+            var databaseGames = await databaseService.GetGamesByIGDBIds(
+                databaseGameIds,
+                cancellationToken);
+
+            foreach (var mapping in databaseMatches)
+            {
+                if (databaseGames.TryGetValue(mapping.IGDBId, out var game))
                 {
-                    PlayerGame = playerGame,
-                    IGDBGame = null
-                });
+                    enrichedGames.Add(new EnrichedPlayerGame
+                    {
+                        PlayerGame = mapping.PlayerGame,
+                        IGDBGame = ConvertToIGDBGame(game)
+                    });
+
+                    databaseHits++;
+                }
+                else
+                {
+                    // A mapping exists, but its corresponding game record is missing.
+                    // Allow it to be looked up again.
+                    unmatchedAfterDatabase.Add(mapping.PlayerGame);
+                }
             }
-            else
-            {
-                gamesToLookup.Add(playerGame);
-            }
+        }
+        else
+        {
+            unmatchedAfterDatabase.AddRange(gamesToLookup);
         }
 
         _logger.LogInformation(
-            "IGDB known unknowns: skipped {Skipped}/{Total} games.",
-            skippedFailedLookups,
+            "IGDB database lookup: matched {Matched}/{Total} games.",
+            databaseHits,
             originalPlayerGameCount);
 
+        // Stage 2: Remove known failures from games without usable database mappings.
+        if (useDatabase && unmatchedAfterDatabase.Count > 0)
+        {
+            stageTimer.Restart();
+
+            var failedLookupKeys = await databaseService.GetAndIncrementFailedLookupKeys(
+                unmatchedAfterDatabase,
+                cancellationToken);
+
+            var gamesToRetry = new List<PlayerGame>(unmatchedAfterDatabase.Count);
+
+            foreach (var playerGame in unmatchedAfterDatabase)
+            {
+                var lookupKey = $"{playerGame.Name}|{playerGame.Platform}";
+
+                if (failedLookupKeys.Contains(lookupKey))
+                {
+                    skippedFailedLookups++;
+
+                    enrichedGames.Add(new EnrichedPlayerGame
+                    {
+                        PlayerGame = playerGame,
+                        IGDBGame = null
+                    });
+                }
+                else
+                {
+                    gamesToRetry.Add(playerGame);
+                }
+            }
+
+            unmatchedAfterDatabase = gamesToRetry;
+        }
+
+        _logger.LogInformation(
+            "IGDB known unknowns: skipped {Skipped} games from unmapped candidates.",
+            skippedFailedLookups);
+
+        // Limit concurrent requests to IGDB.
         using var concurrencyLimiter = new SemaphoreSlim(6);
 
         async Task<T?> ExecuteLimited<T>(Func<Task<T?>> operation)
@@ -175,137 +241,17 @@ public class IGDBService
             }
         }
 
-
-        int databaseHits = 0;
-        int nameLookups = 0;
-        int conceptLookups = 0;
-        int unmatchedGames = 0;
-
-        // Stage 2: Database mapping lookup
-        var databaseMatches = new List<(PlayerGame PlayerGame, long IGDBId)>();
-        var unmatchedAfterDatabase = new List<PlayerGame>();
-
-        if (useDatabase)
-        {
-            var databaseIdsByPlayerGame = await databaseService.GetIGDBIds(
-                gamesToLookup,
-                cancellationToken);
-
-            foreach (var playerGame in gamesToLookup)
-            {
-                if (databaseIdsByPlayerGame.TryGetValue(playerGame, out var igdbId))
-                    databaseMatches.Add((playerGame, igdbId));
-                else
-                    unmatchedAfterDatabase.Add(playerGame);
-            }
-
-            var databaseGameIds = databaseMatches.Select(x => x.IGDBId).Distinct().ToList();
-            var databaseGames = await databaseService.GetGamesByIGDBIds(
-                databaseGameIds,
-                cancellationToken);
-
-            foreach (var mapping in databaseMatches)
-            {
-                if (databaseGames.TryGetValue(mapping.IGDBId, out var game))
-                {
-                    enrichedGames.Add(
-                        new EnrichedPlayerGame
-                        {
-                            PlayerGame = mapping.PlayerGame,
-                            IGDBGame = ConvertToIGDBGame(game)
-                        }
-                    );
-
-                    databaseHits++;
-                }
-                else
-                {
-                    unmatchedAfterDatabase.Add(mapping.PlayerGame);
-                }
-            }
-        }
-        else
-        {
-            // With no database, everything proceeds directly to name lookup.
-            unmatchedAfterDatabase.AddRange(gamesToLookup);
-        }
-
-        _logger.LogInformation(
-            "IGDB database lookup: matched {Matched}/{Total} games.",
-            databaseHits,
-            originalPlayerGameCount);
-
-        // Stage 3: Name + Platform lookups
-        nameLookups = unmatchedAfterDatabase.Count;
-
-        var nameLookupTasks = unmatchedAfterDatabase.Select(async playerGame => new
-        {
-            PlayerGame = playerGame,
-            IGDBGame = await ExecuteLimited(() => LookupByName(playerGame.Name, playerGame.Platform, cancellationToken))
-        });
-
-        var nameLookupResults = await Task.WhenAll(nameLookupTasks);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var matchedByName = nameLookupResults.Where(r => r.IGDBGame != null).ToList();
-        var mappingsToSave = new List<(PlayerGame PlayerGame, long IGDBId)>();
-
-        foreach (var result in matchedByName)
-        {
-            if (useDatabase)
-            {
-                await databaseService.SaveGame(
-                    result.IGDBGame!.RawGame,
-                    cancellationToken);
-                mappingsToSave.Add((result.PlayerGame, result.IGDBGame.Game.IGDBId));
-            }
-
-            enrichedGames.Add(
-                new EnrichedPlayerGame
-                {
-                    PlayerGame = result.PlayerGame,
-                    IGDBGame = result.IGDBGame!.Game
-                }
-            );
-        }
-
-        var unmatchedAfterName = nameLookupResults
-            .Where(r => r.IGDBGame == null)
-            .Select(r => r.PlayerGame)
-            .ToList();
-
-        var noConceptId = unmatchedAfterName.Count(g => g.ConceptId == null);
-        var hasConceptId = unmatchedAfterName.Count(g => g.ConceptId != null);
-
-        _logger.LogInformation(
-            "IGDB name lookup: matched {Matched}/{Total} games.",
-            matchedByName.Count,
-            originalPlayerGameCount);
-
-        _logger.LogInformation(
-            "IGDB name lookup: {Unmatched} games could not proceed to Concept ID lookup because they had no Concept ID.",
-            noConceptId);
-
-        // These cannot proceed to ConceptId lookup. Persist all failures in
-        // one batch rather than querying and saving once per game.
-        var unmatchedWithoutConceptId = unmatchedAfterName
-            .Where(game => game.ConceptId == null)
-            .ToList();
-
-        foreach (var playerGame in unmatchedWithoutConceptId)
-        {
-            enrichedGames.Add(
-                new EnrichedPlayerGame
-                {
-                    PlayerGame = playerGame,
-                    IGDBGame = null
-                }
-            );
-        }
-
-        // Stage 4: ConceptId lookups
-        var conceptLookupGroups = unmatchedAfterName
+        // Stage 3: Concept ID lookups.
+        // Group games sharing a Concept ID and platform to avoid duplicate requests.
+        var conceptEligibleGames = unmatchedAfterDatabase
             .Where(g => g.ConceptId.HasValue)
+            .ToList();
+
+        var unmatchedWithoutConceptId = unmatchedAfterDatabase
+            .Where(g => !g.ConceptId.HasValue)
+            .ToList();
+
+        var conceptLookupGroups = conceptEligibleGames
             .GroupBy(g => new
             {
                 g.ConceptId,
@@ -329,64 +275,135 @@ public class IGDBService
         var conceptLookupResults = await Task.WhenAll(conceptLookupTasks);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var matchedByConceptId = conceptLookupResults.Where(r => r.IGDBGame != null).ToList();
+        var matchedConceptGames = 0;
+        var mappingsToSave = new List<(PlayerGame PlayerGame, long IGDBId)>();
 
-        foreach (var result in conceptLookupResults.Where(r => r.IGDBGame != null))
+        foreach (var result in conceptLookupResults)
         {
+            if (result.IGDBGame is null)
+                continue;
+
             if (useDatabase)
+            {
                 await databaseService.SaveGame(
-                    result.IGDBGame!.RawGame,
+                    result.IGDBGame.RawGame,
                     cancellationToken);
+            }
 
             foreach (var playerGame in result.PlayerGames)
             {
                 if (useDatabase)
-                    mappingsToSave.Add((playerGame, result.IGDBGame!.Game.IGDBId));
+                {
+                    mappingsToSave.Add((
+                        playerGame,
+                        result.IGDBGame.Game.IGDBId));
+                }
 
-                enrichedGames.Add(
-                    new EnrichedPlayerGame
-                    {
-                        PlayerGame = playerGame,
-                        IGDBGame = result.IGDBGame!.Game
-                    }
-                );
+                enrichedGames.Add(new EnrichedPlayerGame
+                {
+                    PlayerGame = playerGame,
+                    IGDBGame = result.IGDBGame.Game
+                });
+
+                matchedConceptGames++;
             }
         }
 
         var unmatchedAfterConceptId = conceptLookupResults
-            .Where(result => result.IGDBGame == null)
+            .Where(result => result.IGDBGame is null)
             .SelectMany(result => result.PlayerGames)
             .ToList();
 
-        foreach (var result in conceptLookupResults.Where(r => r.IGDBGame == null))
+        _logger.LogInformation(
+            "IGDB Concept ID lookup: matched {Matched}/{Eligible} games across {Lookups} grouped lookups.",
+            matchedConceptGames,
+            conceptEligibleGames.Count,
+            conceptLookups);
+
+        // Stage 4: Fuzzy name + platform fallback.
+        // Only games that failed Concept ID lookup, or had no Concept ID,
+        // proceed to name matching.
+        var gamesForNameLookup = unmatchedWithoutConceptId
+            .Concat(unmatchedAfterConceptId)
+            .ToList();
+
+        nameLookups = gamesForNameLookup.Count;
+
+        var nameLookupTasks = gamesForNameLookup.Select(async playerGame => new
         {
-            foreach (var playerGame in result.PlayerGames)
+            PlayerGame = playerGame,
+
+            IGDBGame = await ExecuteLimited(
+                () => LookupByName(
+                    playerGame.Name,
+                    playerGame.Platform,
+                    cancellationToken))
+        });
+
+        var nameLookupResults = await Task.WhenAll(nameLookupTasks);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var matchedByName = nameLookupResults
+            .Where(result => result.IGDBGame is not null)
+            .ToList();
+
+        foreach (var result in matchedByName)
+        {
+            if (useDatabase)
             {
-                enrichedGames.Add(
-                    new EnrichedPlayerGame
-                    {
-                        PlayerGame = playerGame,
-                        IGDBGame = null
-                    }
-                );
+                await databaseService.SaveGame(
+                    result.IGDBGame!.RawGame,
+                    cancellationToken);
+
+                mappingsToSave.Add((
+                    result.PlayerGame,
+                    result.IGDBGame.Game.IGDBId));
             }
+
+            enrichedGames.Add(new EnrichedPlayerGame
+            {
+                PlayerGame = result.PlayerGame,
+                IGDBGame = result.IGDBGame!.Game
+            });
         }
 
+        var unmatchedAfterName = nameLookupResults
+            .Where(result => result.IGDBGame is null)
+            .Select(result => result.PlayerGame)
+            .ToList();
+
+        foreach (var playerGame in unmatchedAfterName)
+        {
+            enrichedGames.Add(new EnrichedPlayerGame
+            {
+                PlayerGame = playerGame,
+                IGDBGame = null
+            });
+        }
+
+        // Stage 5: Persist mappings and failures.
         if (useDatabase)
         {
-            await databaseService.SaveGameMappings(mappingsToSave, cancellationToken);
+            await databaseService.SaveGameMappings(
+                mappingsToSave,
+                cancellationToken);
+
+            // Only record failures after both matching strategies have failed.
             await databaseService.SaveFailedLookups(
-                unmatchedWithoutConceptId.Concat(unmatchedAfterConceptId),
+                unmatchedAfterName,
                 cancellationToken);
         }
 
-        // Final statistics
-        unmatchedGames = originalPlayerGameCount - databaseHits - matchedByName.Count - matchedByConceptId.Count;
+        // Final statistics.
+        unmatchedGames = originalPlayerGameCount
+            - databaseHits
+            - matchedConceptGames
+            - matchedByName.Count;
 
         _logger.LogInformation(
-            "IGDB Concept ID lookup: matched {Matched}/{Eligible} games.",
-            matchedByConceptId.Count,
-            hasConceptId);
+            "IGDB name fallback: matched {Matched}/{Total} games.",
+            matchedByName.Count,
+            nameLookups);
 
         _logger.LogInformation(
             "IGDB processing: {Unmatched}/{Total} games remained unmatched.",
@@ -395,10 +412,13 @@ public class IGDBService
 
         foreach (var enrichedGame in enrichedGames)
         {
-            // If this PlayerGame has exactly one trophy set, its current name is based on the trophy set name.
-            // Prefer the IGDB game's name if it exists.
-            if (enrichedGame.PlayerGame.TrophyData.Count == 1 && enrichedGame.IGDBGame != null)
+            // If this PlayerGame has exactly one trophy set, its current name
+            // is based on the trophy set name. Prefer the IGDB game's name.
+            if (enrichedGame.PlayerGame.TrophyData.Count == 1 &&
+                enrichedGame.IGDBGame != null)
+            {
                 enrichedGame.PlayerGame.Name = enrichedGame.IGDBGame.Name;
+            }
 
             if (enrichedGame.IGDBGame?.CoverId != null)
                 enrichedGame.PlayerGame.ImageUrl = enrichedGame.IGDBGame.CoverId;
@@ -407,15 +427,14 @@ public class IGDBService
         cancellationToken.ThrowIfCancellationRequested();
         stopwatch.Stop();
 
-        var benchmarkResult =
-        new IGDBBenchmarkResult
+        var benchmarkResult = new IGDBBenchmarkResult
         {
             ProfileGames = originalPlayerGameCount,
             DatabaseHits = databaseHits,
             NameLookups = nameLookups,
             ConceptIdLookups = conceptLookups,
             UnmatchedGames = unmatchedGames,
-            ProcessingTime = stopwatch.Elapsed,
+            ProcessingTime = stopwatch.Elapsed
         };
 
         return new IGDBMatchResult(enrichedGames, benchmarkResult);

@@ -24,8 +24,16 @@ public sealed class RateLimiter : IDisposable
             _window);
     }
 
-    public bool TryAcquireClient(string clientKey) =>
-        TryAcquire(_clientRequests, clientKey, ClientLimit);
+    public bool TryAcquireClient(string clientKey)
+    {
+#if DEBUG
+        // Keep local debugging and repeated manual testing unrestricted.
+        // Release builds retain the per-client request limit.
+        return true;
+#else
+        return TryAcquire(_clientRequests, clientKey, ClientLimit);
+#endif
+    }
 
     private bool TryAcquire(
         ConcurrentDictionary<string, RequestHistory> histories,

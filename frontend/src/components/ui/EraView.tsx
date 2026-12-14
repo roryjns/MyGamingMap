@@ -188,19 +188,18 @@ export function EraView({
                         minW="0"
                         touchAction="pan-x pan-y"
                         onPageChange={({ page }) => {
-                            const activeElement = document.activeElement as HTMLElement | null
+                            const activeElement = document.activeElement
 
-                            const focusedItem = activeElement?.closest(
-                                '[data-scope="carousel"][data-part="item"]'
-                            )
-
-                            if (focusedItem) {
-                                const focusedIndex = Number(
-                                    focusedItem.getAttribute("data-index")
+                            if (activeElement instanceof Element) {
+                                const focusedItem = activeElement.closest<HTMLElement>(
+                                    '[data-scope="carousel"][data-part="item"]'
                                 )
 
-                                if (focusedIndex !== page) {
-                                    activeElement?.blur()
+                                if (
+                                    focusedItem &&
+                                    Number(focusedItem.dataset.index) !== page
+                                ) {
+                                    itemGroupRef.current?.focus({ preventScroll: true })
                                 }
                             }
 
@@ -270,6 +269,7 @@ export function EraView({
                         >
                             <Carousel.ItemGroup
                                 ref={itemGroupRef}
+                                tabIndex={-1}
                                 w="full"
                                 style={{
                                     touchAction: "pan-x pan-y"

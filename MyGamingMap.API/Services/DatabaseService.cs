@@ -19,23 +19,71 @@ public class DatabaseService(MyGamingMapContext context)
         { "PlayStation VR2", "PS5" }
     };
 
-    public async Task<HashSet<string>> GetFailedLookupKeys(CancellationToken cancellationToken = default)
+    public async Task<HashSet<string>> GetAndIncrementFailedLookupKeys(
+    IEnumerable<PlayerGame> playerGames,
+    CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
         var retryThreshold = DateTimeOffset.UtcNow.AddDays(-30);
 
-        // Delete expired entries in the database instead of materialising and
-        // tracking every expired row before deleting it.
+        // Remove entries that are old enough to be retried.
         await context.FailedLookups
             .Where(f => f.DateAdded < retryThreshold)
             .ExecuteDeleteAsync(cancellationToken);
 
-        return await context.FailedLookups
-            .AsNoTracking()
-            .Select(f => f.Name + "|" + f.Platform)
-            .ToHashSetAsync(cancellationToken);
-    }
+        var candidates = playerGames
+            .Select(g => new { g.Name, g.Platform })
+            .Distinct()
+            .ToArray();
 
+        if (candidates.Length == 0)
+            return [];
+
+        var candidateKeys = candidates
+            .Select(g => $"{g.Name}|{g.Platform}")
+            .ToHashSet();
+
+        var names = candidates.Select(g => g.Name).Distinct().ToArray();
+        var platforms = candidates.Select(g => g.Platform).Distinct().ToArray();
+
+        // Find existing failed lookups matching the candidate games.
+        var existingFailures = await context.FailedLookups
+            .AsNoTracking()
+            .Where(f =>
+                names.Contains(f.Name) &&
+                platforms.Contains(f.Platform))
+            .Select(f => new
+            {
+                f.Id,
+                f.Name,
+                f.Platform
+            })
+            .ToListAsync(cancellationToken);
+
+        // Keep only exact name/platform matches.
+        var matchingFailures = existingFailures
+            .Where(f => candidateKeys.Contains($"{f.Name}|{f.Platform}"))
+            .ToList();
+
+        if (matchingFailures.Count == 0)
+            return [];
+
+        // Increment each matching failed lookup's attempt count atomically.
+        var matchingIds = matchingFailures
+            .Select(f => f.Id)
+            .ToArray();
+
+        await context.FailedLookups
+            .Where(f => matchingIds.Contains(f.Id))
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(
+                    f => f.AttemptCount,
+                    f => f.AttemptCount + 1),
+                cancellationToken);
+
+        return [.. matchingFailures.Select(f => $"{f.Name}|{f.Platform}")];
+    }
     public async Task<Dictionary<long, Game>> GetGamesByIGDBIds(
         IEnumerable<long> igdbIds,
         CancellationToken cancellationToken = default)

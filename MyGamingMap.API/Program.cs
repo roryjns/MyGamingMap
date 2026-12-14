@@ -134,6 +134,7 @@ builder.Services.AddHttpClient(PsnHttpClientNames.LegacyProfile, client =>
 
 // PSN services
 builder.Services.AddScoped<PsnPlayerDataService>();
+builder.Services.AddScoped<PsnPlayerDataCacheService>();
 builder.Services.AddScoped<PsnGameProcessor>();
 
 builder.Services.AddTransient<PsnApiClient>();

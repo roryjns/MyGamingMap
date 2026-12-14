@@ -31,6 +31,16 @@ public sealed class LlmEraSummaryService(IChatClient client, ILogger<LlmEraSumma
                 },
                 cancellationToken: ct);
 
+            var usage = response.Usage;
+
+            _logger.LogInformation(
+                "LLM batch completed: {EraCount} eras | Input: {InputTokens} tokens | " +
+                "Output: {OutputTokens} tokens | Total: {TotalTokens} tokens",
+                eras.Count,
+                usage?.InputTokenCount ?? 0,
+                usage?.OutputTokenCount ?? 0,
+                usage?.TotalTokenCount ?? 0);
+
             var results = Reconcile(response.Result, eras, out var invalidCount);
 
             if (invalidCount > 0)

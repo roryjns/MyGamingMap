@@ -26,30 +26,68 @@ public sealed class OptimalPartitioningSegmenter(OptimalPartitioningOptions? opt
         var n = matrix.Values.Length;
         var d = matrix.FeatureNames.Count;
         var k = _options.K;
-        var l = _options.MinEraMonths;
 
         if (n == 0 || d == 0 || k < 2) return ([], 0);
 
-        if (n < k * l)
-            throw new InvalidOperationException($"Cannot partition {n} months into {k} segments with min length {l}.");
+        var results = SegmentRange(
+            matrix,
+            minK: k,
+            maxK: k,
+            minEraMonths: _options.MinEraMonths,
+            featureWeights: _options.FeatureWeights);
+
+        return results[k];
+    }
+
+    /// <summary>
+    /// Calculates the optimal segmentation for every K in the requested range
+    /// in one dynamic-programming pass. Prefix sums and interval costs are
+    /// shared across K values instead of being rebuilt for every candidate.
+    /// </summary>
+    public static IReadOnlyDictionary<int, (IReadOnlyList<int> Segments, double WithinCost)> SegmentRange(
+        FeatureMatrix matrix,
+        int minK,
+        int maxK,
+        int minEraMonths,
+        double[]? featureWeights = null)
+    {
+        ArgumentNullException.ThrowIfNull(matrix);
+
+        var n = matrix.Values.Length;
+        var d = matrix.FeatureNames.Count;
+
+        if (n == 0 || d == 0 || maxK < 2)
+            return new Dictionary<int, (IReadOnlyList<int>, double)>();
+
+        if (minK < 2)
+            throw new ArgumentOutOfRangeException(nameof(minK), "The minimum K must be at least 2.");
+
+        if (maxK < minK)
+            throw new ArgumentOutOfRangeException(nameof(maxK), "The maximum K must be greater than or equal to the minimum K.");
+
+        if (minEraMonths < 1)
+            throw new ArgumentOutOfRangeException(nameof(minEraMonths), "Minimum era length must be at least one month.");
+
+        if (n < maxK * minEraMonths)
+            throw new InvalidOperationException(
+                $"Cannot partition {n} months into {maxK} segments with min length {minEraMonths}.");
 
         // Feature weights: 1.0 for each column by default.
-        var weights = _options.FeatureWeights ?? [.. Enumerable.Repeat(1.0, d)];
+        var weights = featureWeights ?? [.. Enumerable.Repeat(1.0, d)];
 
         if (weights.Length != d)
-            throw new InvalidOperationException($"FeatureWeights length {weights.Length} does not match feature count {d}.");
+            throw new InvalidOperationException(
+                $"FeatureWeights length {weights.Length} does not match feature count {d}.");
 
-        // Precompute prefix sums and prefix sums of squares per column,
-        // weighted, so segment cost is O(d) instead of O(d * length).
+        var l = minEraMonths;
+
+        // Precompute weighted prefix sums and prefix sums of squares once.
         var prefixW = new double[n + 1, d];
         var prefixWX = new double[n + 1, d];
         var prefixWXX = new double[n + 1, d];
-        var prefixWeight = new double[n + 1];
 
         for (var i = 0; i < n; i++)
         {
-            prefixWeight[i + 1] = prefixWeight[i];
-
             for (var j = 0; j < d; j++)
             {
                 var w = weights[j];
@@ -58,50 +96,47 @@ public sealed class OptimalPartitioningSegmenter(OptimalPartitioningOptions? opt
                 prefixW[i + 1, j] = prefixW[i, j] + w;
                 prefixWX[i + 1, j] = prefixWX[i, j] + w * x;
                 prefixWXX[i + 1, j] = prefixWXX[i, j] + w * x * x;
-
-                // Accumulate total weight once, on the first column.
-                if (j == 0) prefixWeight[i + 1] += w;
             }
         }
 
-        // Cost of segment [start, end). Weighted sum of within-segment
-        // variances across all features.
-        double SegmentCost(int start, int end)
+        // A segment's cost depends only on its [start, end) interval.
+        // Calculate every valid interval once and reuse it across all K values.
+        var segmentCosts = new double[n + 1, n + 1];
+
+        for (var start = 0; start <= n - l; start++)
         {
-            var length = end - start;
-            if (length <= 0) return 0;
-
-            double cost = 0;
-
-            for (var j = 0; j < d; j++)
+            for (var end = start + l; end <= n; end++)
             {
-                var w = prefixW[end, j] - prefixW[start, j];
+                var length = end - start;
+                double cost = 0;
 
-                if (w <= 0) continue;
+                for (var j = 0; j < d; j++)
+                {
+                    var w = prefixW[end, j] - prefixW[start, j];
+                    if (w <= 0) continue;
 
-                var wx = prefixWX[end, j] - prefixWX[start, j];
-                var wxx = prefixWXX[end, j] - prefixWXX[start, j];
+                    var wx = prefixWX[end, j] - prefixWX[start, j];
+                    var wxx = prefixWXX[end, j] - prefixWXX[start, j];
 
-                var mean = wx / w;
-                var variance = (wxx / w) - (mean * mean);
+                    var mean = wx / w;
+                    var variance = (wxx / w) - (mean * mean);
+                    if (variance < 0) variance = 0;
 
-                if (variance < 0) variance = 0;
+                    // Preserve the existing weighted within-segment cost.
+                    cost += variance * weights[j] * length;
+                }
 
-                // Weight by feature weight times segment length,
-                // so length affects cost comparably across segments.
-                cost += variance * weights[j] * length;
+                segmentCosts[start, end] = cost;
             }
-
-            return cost;
         }
 
-        // DP table: cost[k][i] = min cost to partition months [0, i)
-        // into k segments. Boundaries[k][i] = the start index of the
-        // last segment in that optimal partition.
-        var costTable = new double[k + 1, n + 1];
-        var boundaryTable = new int[k + 1, n + 1];
+        // One DP table serves every requested K. For each row, calculate
+        // all valid end positions; the result at [K, n] is identical to
+        // running the original constrained DP specifically for that K.
+        var costTable = new double[maxK + 1, n + 1];
+        var boundaryTable = new int[maxK + 1, n + 1];
 
-        for (var kk = 0; kk <= k; kk++)
+        for (var kk = 0; kk <= maxK; kk++)
         {
             for (var i = 0; i <= n; i++)
             {
@@ -112,44 +147,54 @@ public sealed class OptimalPartitioningSegmenter(OptimalPartitioningOptions? opt
 
         costTable[0, 0] = 0;
 
-        for (var kk = 1; kk <= k; kk++)
+        for (var kk = 1; kk <= maxK; kk++)
         {
-            for (var i = kk * l; i <= n - (k - kk) * l; i++)
+            var minEnd = kk * l;
+            var minStart = (kk - 1) * l;
+
+            for (var end = minEnd; end <= n; end++)
             {
-                // The last segment spans [j, i), where j is chosen so
-                // that the first kk-1 segments fit in [0, j) with each
-                // at least l months.
-                for (var j = (kk - 1) * l; j <= i - l; j++)
+                for (var start = minStart; start <= end - l; start++)
                 {
-                    var prev = costTable[kk - 1, j];
+                    var previousCost = costTable[kk - 1, start];
+                    if (double.IsPositiveInfinity(previousCost)) continue;
 
-                    if (double.IsPositiveInfinity(prev)) continue;
+                    var totalCost = previousCost + segmentCosts[start, end];
 
-                    var total = prev + SegmentCost(j, i);
-
-                    if (total < costTable[kk, i])
+                    if (totalCost < costTable[kk, end])
                     {
-                        costTable[kk, i] = total;
-                        boundaryTable[kk, i] = j;
+                        costTable[kk, end] = totalCost;
+                        boundaryTable[kk, end] = start;
                     }
                 }
             }
         }
 
-        // Backtrack from (k, n).
-        var segments = new int[k];
-        var pos = n;
+        // Backtrack once for each requested K.
+        var results = new Dictionary<int, (IReadOnlyList<int> Segments, double WithinCost)>(
+            maxK - minK + 1);
 
-        for (var kk = k; kk >= 1; kk--)
+        for (var targetK = minK; targetK <= maxK; targetK++)
         {
-            var j = boundaryTable[kk, pos];
-            if (j < 0) throw new InvalidOperationException("DP failed to find a valid partition. Check K and MinEraMonths.");
-            segments[kk - 1] = j;
-            pos = j;
+            var segments = new int[targetK];
+            var pos = n;
+
+            for (var kk = targetK; kk >= 1; kk--)
+            {
+                var start = boundaryTable[kk, pos];
+                if (start < 0)
+                {
+                    throw new InvalidOperationException(
+                        "DP failed to find a valid partition. Check K and MinEraMonths.");
+                }
+
+                segments[kk - 1] = start;
+                pos = start;
+            }
+
+            results.Add(targetK, (segments, costTable[targetK, n]));
         }
 
-        return (segments, costTable[k, n]);
+        return results;
     }
-
-
 }

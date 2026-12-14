@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MyGamingMap.API.Models.DTOs;
 using MyGamingMap.API.Services.EraComponents;
 using MyGamingMap.API.Services.EraSummaries;
@@ -24,11 +25,18 @@ public class MapService(
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        var monthlyAnalytics = CalculateMonthlyAnalytics(enrichedGames);
+        var totalTimer = Stopwatch.StartNew();
 
-        // Build, prune, smooth and normalise the monthly feature matrix
+        var monthlyAnalytics = CalculateMonthlyAnalytics(enrichedGames);
+        var monthlyAnalyticsMs = totalTimer.ElapsedMilliseconds;
+
+        // Build, prune, smooth and normalise the monthly feature matrix.
+        var stageTimer = Stopwatch.StartNew();
         var builder = new FeatureMatrixBuilder();
         var matrix = builder.Build(monthlyAnalytics);
+        var matrixBuildMs = stageTimer.ElapsedMilliseconds;
+
+        stageTimer.Restart();
 
         var pruner = new FeaturePruner(new FeaturePruningOptions
         {
@@ -49,7 +57,9 @@ public class MapService(
         });
 
         var pruned = pruner.Prune(matrix);
+        var pruneMs = stageTimer.ElapsedMilliseconds;
 
+        stageTimer.Restart();
         var smoother = new FeatureSmoother(new SmoothingOptions
         {
             WindowSize = 3,
@@ -57,10 +67,14 @@ public class MapService(
         });
 
         var smoothed = smoother.Smooth(pruned);
+        var smoothMs = stageTimer.ElapsedMilliseconds;
+
+        stageTimer.Restart();
         var normalizer = new FeatureNormalizer();
         var normalized = normalizer.ZScore(smoothed);
+        var normalizeMs = stageTimer.ElapsedMilliseconds;
 
-        // Segment the monthly feature matrix
+        // Segment the monthly feature matrix.
         var minEraMonths = 4;
         int nMonths = normalized.Months.Count;
 
@@ -79,29 +93,52 @@ public class MapService(
                 ]
             };
 
+            var singleEraAnalyticsTimer = Stopwatch.StartNew();
             var singleEraAnalytics = CalculateEraAnalytics(
                 singleEra, enrichedGames, distinctGames);
+            var singleEraAnalyticsMs = singleEraAnalyticsTimer.ElapsedMilliseconds;
 
-            return await PopulateMapAsync(singleEra, singleEraAnalytics, ct);
+            var populateTimer = Stopwatch.StartNew();
+            var populatedSingleEraMap = await PopulateMapAsync(singleEra, singleEraAnalytics, ct);
+            var populateMs = populateTimer.ElapsedMilliseconds;
+
+            _logger.LogInformation(
+                "Map build timings (single era): games {GameCount}; months {MonthCount}; features {FeatureCount}; " +
+                "monthly analytics {MonthlyMs} ms; matrix build {MatrixBuildMs} ms; prune {PruneMs} ms; " +
+                "smooth {SmoothMs} ms; normalize {NormalizeMs} ms; era analytics {EraAnalyticsMs} ms; " +
+                "component/summary population {PopulateMs} ms; total {TotalMs} ms",
+                enrichedGames.Count, nMonths, normalized.FeatureNames.Count,
+                monthlyAnalyticsMs,
+                matrixBuildMs, pruneMs, smoothMs, normalizeMs, singleEraAnalyticsMs, populateMs,
+                totalTimer.ElapsedMilliseconds);
+
+            return populatedSingleEraMap;
         }
 
         if (nMonths <= 12) minEraMonths = 3;
 
+        stageTimer.Restart();
         double total = TotalSS(normalized);
+        var totalSsMs = stageTimer.ElapsedMilliseconds;
 
         var curve = new List<(int K, double Within, double Between, double CH, IReadOnlyList<int> Segs)>();
+        var segmentationTimer = Stopwatch.StartNew();
 
         int maxK = Math.Min(8, nMonths / minEraMonths);
+        var segmentations = OptimalPartitioningSegmenter.SegmentRange(
+            normalized,
+            minK: 2,
+            maxK: maxK,
+            minEraMonths: minEraMonths);
+
+        var segmentationMs = segmentationTimer.ElapsedMilliseconds;
+        _logger.LogInformation(
+            "Map segmentation shared DP completed in {ElapsedMs} ms (K={MinK}-{MaxK}; {MonthCount} months, {FeatureCount} features)",
+            segmentationMs, 2, maxK, nMonths, normalized.FeatureNames.Count);
 
         for (int K = 2; K <= maxK; K++)
         {
-            var seg = new OptimalPartitioningSegmenter(new OptimalPartitioningOptions
-            {
-                K = K,
-                MinEraMonths = minEraMonths,
-            });
-
-            var (segs, within) = seg.Segment(normalized);
+            var (segs, within) = segmentations[K];
             double between = total - within;
             double ch = between / (within / (nMonths - K)) / (K - 1);
             curve.Add((K, within, between, ch, segs));
@@ -119,7 +156,9 @@ public class MapService(
         Console.WriteLine($"\nBest K by CH: {best.K} (CH={best.CH:F4})");
 
         // Analyze the base segmentation and get per-era shares.
+        stageTimer.Restart();
         var baseShares = AnalyzeEras(normalized, best.Segs);
+        var eraShareAnalysisMs = stageTimer.ElapsedMilliseconds;
 
         IReadOnlyList<int> finalSegs;
 
@@ -142,17 +181,13 @@ public class MapService(
             finalSegs = curve.First(c => c.K == kTarget).Segs;
         }
 
-#if DEBUG
-        FeatureMatrixDebugWriter.WriteCsv(matrix, "raw-matrix.csv");
-        FeatureMatrixDebugWriter.WriteCsv(pruned, "pruned-matrix.csv");
-        FeatureMatrixDebugWriter.WriteCsv(smoothed, "smoothed-matrix.csv");
-        FeatureMatrixDebugWriter.WriteCsv(normalized, "normalized-matrix.csv");
-#endif
-
-        // Build the list of era objects from the final segmentation
+        // Build the list of era objects from the final segmentation.
+        stageTimer.Restart();
         var map = BuildMap(normalized, finalSegs);
+        var mapConstructionMs = stageTimer.ElapsedMilliseconds;
 
-        // Calculate the analytics for each era based on the games that were played during that era
+        // Calculate the analytics for each era based on the games that were played during that era.
+        var eraAnalyticsTimer = Stopwatch.StartNew();
         var eraAnalytics = CalculateEraAnalytics(map, enrichedGames, distinctGames);
 
         var gameCounts = eraAnalytics
@@ -168,15 +203,39 @@ public class MapService(
             var merged = MergeBoundaries(finalSegs, undersized.Select(x => x.Index).ToList());
 
             // Re-run with the coarser segmentation.
+            stageTimer.Restart();
             map = BuildMap(normalized, merged);
+            mapConstructionMs += stageTimer.ElapsedMilliseconds;
+
             eraAnalytics = CalculateEraAnalytics(map, enrichedGames, distinctGames);
 
             // If the merge produced a new undersized era (unlikely, but possible if
             // two small eras were adjacent), repeat, or accept the result.
         }
-        // Determine map components (quiz questions etc) for each era based on the era analytics
+        var eraAnalyticsMs = eraAnalyticsTimer.ElapsedMilliseconds;
+
+        // Determine map components (quiz questions etc) for each era based on the era analytics.
         ct.ThrowIfCancellationRequested();
-        return await PopulateMapAsync(map, eraAnalytics, ct);
+        var populateMapTimer = Stopwatch.StartNew();
+        var populatedMap = await PopulateMapAsync(map, eraAnalytics, ct);
+        var populateMapMs = populateMapTimer.ElapsedMilliseconds;
+
+        _logger.LogInformation(
+            "Map build timings: games {GameCount}; distinct games {DistinctGameCount}; months {MonthCount}; " +
+            "raw features {RawFeatureCount}; retained features {FeatureCount}; eras {EraCount}; " +
+            "monthly analytics {MonthlyMs} ms; matrix build {MatrixBuildMs} ms; prune {PruneMs} ms; " +
+            "smooth {SmoothMs} ms; normalize {NormalizeMs} ms; total SS {TotalSsMs} ms; " +
+            "segmentation {SegmentationMs} ms; era share analysis {EraShareAnalysisMs} ms; " +
+            "map construction {MapConstructionMs} ms; era analytics {EraAnalyticsMs} ms; " +
+            "component/summary population {PopulateMapMs} ms; total {TotalMs} ms",
+            enrichedGames.Count, distinctGames.Count, nMonths, matrix.FeatureNames.Count,
+            normalized.FeatureNames.Count, populatedMap.Eras.Count,
+            monthlyAnalyticsMs,
+            matrixBuildMs, pruneMs, smoothMs, normalizeMs, totalSsMs, segmentationMs,
+            eraShareAnalysisMs, mapConstructionMs, eraAnalyticsMs, populateMapMs,
+            totalTimer.ElapsedMilliseconds);
+
+        return populatedMap;
     }
 
     private sealed class MonthlyGameBucket
@@ -188,8 +247,11 @@ public class MapService(
         public int PlatinumActiveCount { get; set; }
     }
 
-    private static List<MonthlyAnalytic> CalculateMonthlyAnalytics(List<EnrichedPlayerGame> enrichedGames)
+    private List<MonthlyAnalytic> CalculateMonthlyAnalytics(List<EnrichedPlayerGame> enrichedGames)
     {
+        var monthlyTimer = Stopwatch.StartNew();
+        var rangeTimer = Stopwatch.StartNew();
+
         // Find the date range in one pass instead of repeatedly scanning the
         // filtered collection for each minimum and maximum.
         var datedGames = new List<EnrichedPlayerGame>();
@@ -217,9 +279,13 @@ public class MapService(
         if (datedGames.Count == 0 || !firstMonth.HasValue || !lastMonth.HasValue ||
             lastMonth.Value < firstMonth.Value)
         {
+            _logger.LogInformation(
+                "Map monthly analytics: no dated games among {GameCount} games; date scan {ElapsedMs} ms",
+                enrichedGames.Count, rangeTimer.ElapsedMilliseconds);
             return [];
         }
 
+        var rangeScanMs = rangeTimer.ElapsedMilliseconds;
         var monthCount = ((lastMonth.Value.Year - firstMonth.Value.Year) * 12) +
                          lastMonth.Value.Month - firstMonth.Value.Month + 1;
 
@@ -230,6 +296,8 @@ public class MapService(
         // Allocate each game to the months in which it is active once. The old
         // implementation scanned every dated game again for every month, and
         // recalculated the same monthly hours while calculating trophy progress.
+        var allocationTimer = Stopwatch.StartNew();
+        long gameMonthAllocations = 0;
         foreach (var game in datedGames)
         {
             var firstPlayed = game.PlayerGame.FirstPlayed!.Value;
@@ -243,6 +311,7 @@ public class MapService(
 
             var monthlyHours = EstimateMonthlyHours(game);
             var hasPlatinum = game.PlayerGame.TrophyData.Any(t => t.EarnedTrophies.Platinum > 0);
+            gameMonthAllocations += endIndex - startIndex + 1;
 
             for (var monthIndex = startIndex; monthIndex <= endIndex; monthIndex++)
             {
@@ -264,9 +333,20 @@ public class MapService(
             }
         }
 
+        var allocationMs = allocationTimer.ElapsedMilliseconds;
+
+        var aggregationTimer = Stopwatch.StartNew();
         var result = new List<MonthlyAnalytic>(monthCount);
         for (var i = 0; i < monthCount; i++)
             result.Add(CalculateMonth(buckets[i], firstMonth.Value.AddMonths(i)));
+        var monthAggregationMs = aggregationTimer.ElapsedMilliseconds;
+
+        _logger.LogInformation(
+            "Map monthly analytics timings: {DatedGames}/{GameCount} dated games; {MonthCount} months; " +
+            "{GameMonthAllocations} game-month allocations; date scan {DateScanMs} ms; " +
+            "bucket allocation {AllocationMs} ms; monthly aggregation {MonthAggregationMs} ms; total {TotalMs} ms",
+            datedGames.Count, enrichedGames.Count, monthCount, gameMonthAllocations,
+            rangeScanMs, allocationMs, monthAggregationMs, monthlyTimer.ElapsedMilliseconds);
 
         return result;
     }
@@ -637,11 +717,13 @@ public class MapService(
         return boundaries.Where((_, idx) => !remove.Contains(idx)).ToList();
     }
 
-    private static List<EraAnalytics> CalculateEraAnalytics(
+    private List<EraAnalytics> CalculateEraAnalytics(
         Map map,
         List<EnrichedPlayerGame> enrichedGames,
         List<EnrichedPlayerGame> distinctGames)
     {
+        var analyticsTimer = Stopwatch.StartNew();
+        var longTailTimer = Stopwatch.StartNew();
         var eraAnalytics = new List<EraAnalytics>(map.Eras.Count);
 
         // This candidate set is identical for every era, so filter it once.
@@ -653,9 +735,12 @@ public class MapService(
                 (game.PlayerGame.LastPlayed.Value - game.PlayerGame.FirstPlayed.Value).TotalDays >= 365)
             .Take(4)
             .ToList();
+        var longTailPreparationMs = longTailTimer.ElapsedMilliseconds;
 
         foreach (var era in map.Eras)
         {
+            var eraTimer = Stopwatch.StartNew();
+            var classificationTimer = Stopwatch.StartNew();
             var gamesStartedInEra = new List<EnrichedPlayerGame>();
             var containedGames = new List<EnrichedPlayerGame>();
             var completedGames = new List<EnrichedPlayerGame>();
@@ -764,7 +849,9 @@ public class MapService(
                     completedGames.Add(game);
                 }
             }
+            var classificationMs = classificationTimer.ElapsedMilliseconds;
 
+            var coreMetricsTimer = Stopwatch.StartNew();
             var mergedGamesStarted = EnrichedGameHelper.MergeByConceptId(gamesStartedInEra);
             era.GamesPerMonth = era.MonthCount > 0
                 ? mergedGamesStarted.Count / (double)era.MonthCount
@@ -813,12 +900,17 @@ public class MapService(
                 ? eraAnalyticsItem.TotalHoursPlayed / era.MonthCount
                 : 0;
 
+            var coreMetricsMs = coreMetricsTimer.ElapsedMilliseconds;
+
+            var igdbAnalyticsTimer = Stopwatch.StartNew();
             eraAnalyticsItem.IGDBAnalytics = MapIGDBAnalyticsService.CalculateEraAnalytics(
                 gamesStartedInEra,
                 franchiseCount: franchises.Count,
                 developerCount: developers.Count,
                 publisherCount: publishers.Count);
+            var igdbAnalyticsMs = igdbAnalyticsTimer.ElapsedMilliseconds;
 
+            var playerAnalyticsTimer = Stopwatch.StartNew();
             var gamesForDroughtDetection = new List<EnrichedPlayerGame>(gamesStartedInEra.Count + 2);
             if (lastGameBefore is not null) gamesForDroughtDetection.Add(lastGameBefore);
             gamesForDroughtDetection.AddRange(gamesStartedInEra);
@@ -836,29 +928,23 @@ public class MapService(
             eraAnalyticsItem.MostPlayedGames = MapPlayerAnalyticsService.CalculateMostPlayedGames(mergedGamesStarted);
             eraAnalyticsItem.AbandonedGames = MapPlayerAnalyticsService.CalculateAbandonedGames(gamesStartedInEra);
             eraAnalyticsItem.SingleDayGames = MapPlayerAnalyticsService.CalculateSingleDayGames(gamesStartedInEra);
+            var playerAnalyticsMs = playerAnalyticsTimer.ElapsedMilliseconds;
 
             eraAnalytics.Add(eraAnalyticsItem);
+
+            _logger.LogInformation(
+                "Map era analytics {EraStart:yyyy-MM}: classify {ClassificationMs} ms; " +
+                "core metrics {CoreMetricsMs} ms; IGDB analytics {IgdbAnalyticsMs} ms; " +
+                "player analytics {PlayerAnalyticsMs} ms; total {TotalMs} ms; " +
+                "games started {StartedCount}; contained {ContainedCount}; completed {CompletedCount}",
+                era.Start, classificationMs, coreMetricsMs, igdbAnalyticsMs, playerAnalyticsMs,
+                eraTimer.ElapsedMilliseconds, gamesStartedInEra.Count, containedGames.Count, completedGames.Count);
         }
 
-#if DEBUG
-        try
-        {
-            var json = System.Text.Json.JsonSerializer.Serialize(
-                eraAnalytics,
-                new System.Text.Json.JsonSerializerOptions
-                {
-                    WriteIndented = true,
-                    DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-                });
-
-            var path = Path.Combine(Directory.GetCurrentDirectory(), "era_analytics.json");
-            File.WriteAllText(path, json);
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Failed to write era analytics: {ex.Message}");
-        }
-#endif
+        _logger.LogInformation(
+            "Map era analytics total: {EraCount} eras; {GameCount} enriched games; " +
+            "long-tail preparation {LongTailMs} ms; total {TotalMs} ms",
+            map.Eras.Count, enrichedGames.Count, longTailPreparationMs, analyticsTimer.ElapsedMilliseconds);
 
         return eraAnalytics;
     }
@@ -876,12 +962,16 @@ public class MapService(
         List<EraAnalytics> eraAnalytics,
         CancellationToken ct)
     {
+        var populateTimer = Stopwatch.StartNew();
+        var componentSelectionTimer = Stopwatch.StartNew();
         var pairs = map.Eras
             .Zip(eraAnalytics, (era, analytics) => (era, analytics))
             .ToList();
 
         var selected = EraComponentSelector.SelectDiverse(pairs);
+        var componentSelectionMs = componentSelectionTimer.ElapsedMilliseconds;
 
+        var spacingTimer = Stopwatch.StartNew();
         if (selected.Count == 0)
         {
             _logger.LogWarning("SelectDiverse returned 0, falling back to per-era selection");
@@ -899,7 +989,9 @@ public class MapService(
         }
 
         SpaceOutComponents(map.Eras);
+        var spacingMs = spacingTimer.ElapsedMilliseconds;
 
+        var factsTimer = Stopwatch.StartNew();
         // Facts are the canonical, summary-relevant representation of this map.
         // Hash them regardless of the development generation switch so an
         // existing database entry can still be reused without calling OpenAI.
@@ -912,16 +1004,27 @@ public class MapService(
         // populated later by the background job.
         AppendSummaries(map.Eras);
 
-        if (factsList.Count == 0)
-            return map;
+        var factsMs = factsTimer.ElapsedMilliseconds;
 
+        if (factsList.Count == 0)
+        {
+            _logger.LogInformation(
+                "Map population timings: component selection {ComponentSelectionMs} ms; spacing {SpacingMs} ms; " +
+                "facts {FactsMs} ms; no summary lookup; total {TotalMs} ms",
+                componentSelectionMs, spacingMs, factsMs, populateTimer.ElapsedMilliseconds);
+            return map;
+        }
+
+        var hashTimer = Stopwatch.StartNew();
         var mapHash = EraSummaryMapHasher.Compute(
             factsList,
             _summaryCacheVersion);
+        var hashMs = hashTimer.ElapsedMilliseconds;
 
+        var summaryLookupTimer = Stopwatch.StartNew();
         var lookup = await _summaryCache.GetOrStartAsync(
             mapHash,
-            factsList.Select(fact => fact.Start).ToList(),
+            [.. factsList.Select(fact => fact.Start)],
             _generateEraSummaries,
             ct);
 
@@ -962,6 +1065,14 @@ public class MapService(
                     mapHash);
             }
         }
+
+        _logger.LogInformation(
+            "Map population timings: eras {EraCount}; selected components {ComponentCount}; " +
+            "component selection {ComponentSelectionMs} ms; spacing {SpacingMs} ms; " +
+            "facts {FactsMs} ms; hash {HashMs} ms; summary cache/queue {SummaryLookupMs} ms; " +
+            "total {TotalMs} ms",
+            map.Eras.Count, selected.Count, componentSelectionMs, spacingMs, factsMs,
+            hashMs, summaryLookupTimer.ElapsedMilliseconds, populateTimer.ElapsedMilliseconds);
 
         return map;
     }

@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace MyGamingMap.API.Models.Entities;
 
+[Index(nameof(DateAdded))]
 [Index(nameof(Name), nameof(Platform), IsUnique = true)]
 public class FailedLookup
 {

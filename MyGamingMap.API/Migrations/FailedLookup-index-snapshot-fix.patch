@@ -1,0 +1,24 @@
+--- a/Migrations/20261214162000_AddPsnPlayerDataCache.Designer.cs
++++ b/Migrations/20261214162000_AddPsnPlayerDataCache.Designer.cs
+@@ -247,6 +247,9 @@
+                     b.HasKey("Id")
+                         .HasName("pk_failed_lookups");
+ 
++                    b.HasIndex("DateAdded")
++                        .HasDatabaseName("ix_failed_lookups_date_added");
++
+                     b.HasIndex("Name", "Platform")
+                         .IsUnique()
+                         .HasDatabaseName("ix_failed_lookups_name_platform");
+--- a/Migrations/MyGamingMapContextModelSnapshot.cs
++++ b/Migrations/MyGamingMapContextModelSnapshot.cs
+@@ -284,6 +284,9 @@
+                     b.HasKey("Id")
+                         .HasName("pk_failed_lookups");
+ 
++                    b.HasIndex("DateAdded")
++                        .HasDatabaseName("ix_failed_lookups_date_added");
++
+                     b.HasIndex("Name", "Platform")
+                         .IsUnique()
+                         .HasDatabaseName("ix_failed_lookups_name_platform");

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace MyGamingMap.API.Services.PSN.Models;
@@ -50,4 +51,8 @@ public sealed class PsnTrophyTitle
 
     [JsonPropertyName("lastUpdatedDateTime")]
     public DateTimeOffset? LastUpdatedDateTime { get; init; }
+
+    // Preserve any fields Sony adds so cache comparisons cover the complete response.
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalData { get; init; }
 }

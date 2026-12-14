@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace MyGamingMap.API.Services.PSN.Models;
@@ -50,6 +51,10 @@ public sealed class PsnPlayedGame
     /// </summary>
     [JsonPropertyName("playDuration")]
     public string? PlayDuration { get; init; }
+
+    // Preserve any fields Sony adds so cache comparisons cover the complete response.
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalData { get; init; }
 }
 
 public sealed class PsnGameConcept
@@ -65,12 +70,18 @@ public sealed class PsnGameConcept
 
     [JsonPropertyName("media")]
     public PsnGameConceptMedia? Media { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalData { get; init; }
 }
 
 public sealed class PsnGameConceptMedia
 {
     [JsonPropertyName("images")]
     public List<PsnGameImage>? Images { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalData { get; init; }
 }
 
 public sealed class PsnGameImage
@@ -83,10 +94,16 @@ public sealed class PsnGameImage
 
     [JsonPropertyName("type")]
     public string? Type { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalData { get; init; }
 }
 
 public sealed class PsnPlayedGameMedia
 {
     [JsonPropertyName("screenshotUrl")]
     public string? ScreenshotUrl { get; init; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalData { get; init; }
 }

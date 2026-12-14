@@ -1,10 +1,16 @@
-
 import { lazy, Suspense, useEffect, useMemo } from "react"
-import { Text, Link, IconButton, Box, Flex, Heading, Tabs, useBreakpointValue } from "@chakra-ui/react"
+import {
+  Text, Link, IconButton, Box, Flex, Heading, Tabs, useBreakpointValue
+} from "@chakra-ui/react"
 import { LuMenu } from "react-icons/lu"
 import { ColorModeButton } from './components/ui/color-mode'
 import { useColorMode } from './components/ui/color-mode-hooks'
-import { BrowserRouter, Route, Routes, Link as RouterLink } from "react-router-dom"
+import {
+  BrowserRouter,
+  Route,
+  Routes,
+  Link as RouterLink,
+} from "react-router-dom"
 import { useEraProgress } from "./hooks/useEraProgress"
 import { useComponentProgress } from "./hooks/useComponentProgress"
 import { usePlayerProfile } from "./hooks/usePlayerProfile"
@@ -72,13 +78,46 @@ function AppContent() {
     window.scrollTo(0, 0)
   }, [pathname])
 
+  const resultsProps = {
+    analytics,
+    isSearching,
+    searchError,
+    eraProgress,
+    componentProgress
+  }
+
   return (
     <Box minH="100vh" display="flex" flexDirection="column">
-      <Flex as="header" bg="bg" position="sticky" top="0" left="0" right="0" zIndex="1000" align="center" justify="space-between" px="6" py="4" borderBottomWidth="1px">
+      <Flex
+        as="header"
+        bg="bg"
+        position="sticky"
+        top="0"
+        left="0"
+        right="0"
+        zIndex="1000"
+        align="center"
+        justify="space-between"
+        px="6"
+        py="4"
+        borderBottomWidth="1px"
+      >
         <RouterLink to="/" onClick={handleClearProfile}>
           <Box>
-            <Heading size="md" fontFamily="'logo-font'" fontSize="1.4rem" letterSpacing="-0.02em">MyGamingMap</Heading>
-            <svg className="logo-route" margin-top="5px" viewBox="0 0 300 35" aria-hidden="true">
+            <Heading
+              size="md"
+              fontFamily="'logo-font'"
+              fontSize="1.4rem"
+              letterSpacing="-0.02em"
+            >
+              MyGamingMap
+            </Heading>
+            <svg
+              className="logo-route"
+              margin-top="5px"
+              viewBox="0 0 300 35"
+              aria-hidden="true"
+            >
               <path d="M 8 28 Q 150 2 292 28" />
             </svg>
           </Box>
@@ -100,7 +139,11 @@ function AppContent() {
             }}
           >
             <Tabs.List>
-              <Tabs.Indicator opacity={isStaticPage ? 0 : 1} _dark={{ bg: "brand.dark_blue" }} />
+              <Tabs.Indicator
+                opacity={isStaticPage ? 0 : 1}
+                _dark={{ bg: "brand.dark_blue" }}
+              />
+
               <Tabs.Trigger
                 fontSize="md"
                 value="map"
@@ -109,6 +152,7 @@ function AppContent() {
               >
                 Map
               </Tabs.Trigger>
+
               <Tabs.Trigger
                 fontSize="md"
                 value="hall-of-fame"
@@ -117,6 +161,7 @@ function AppContent() {
               >
                 Hall of Fame
               </Tabs.Trigger>
+
               <Tabs.Trigger
                 fontSize="md"
                 value="tier-list"
@@ -137,7 +182,7 @@ function AppContent() {
                 fontWeight="semibold"
                 color="fg.muted"
               >
-                {analytics.username == "me" ? "" : analytics.username }
+                {analytics.username === "me" ? "" : analytics.username}
               </Text>
             )}
             <ColorModeButton />
@@ -165,7 +210,15 @@ function AppContent() {
         </Box>
       </Flex>
 
-      <Box as="main" flex="1" display="flex" width="100%" mx="auto" flexDirection="column" p="10">
+      <Box
+        as="main"
+        flex="1"
+        display="flex"
+        width="100%"
+        mx="auto"
+        flexDirection="column"
+        p="10"
+      >
         <Routes>
           <Route
             path="/"
@@ -184,27 +237,48 @@ function AppContent() {
 
           <Route
             path="/:username"
-            element={
-              <Results
-                analytics={analytics}
-                isSearching={isSearching}
-                searchError={searchError}
-                activeTab={activeTab}
-                eraProgress={eraProgress}
-                componentProgress={componentProgress}
-              />
-            }
+            element={<Results feature="map" {...resultsProps} />}
+          />
+
+          {/* Individual profile feature pages */}
+          <Route
+            path="/:username/map"
+            element={<Results feature="map" {...resultsProps} />}
+          />
+
+          <Route
+            path="/:username/hall-of-fame"
+            element={<Results feature="hall-of-fame" {...resultsProps} />}
+          />
+
+          <Route
+            path="/:username/tier-list"
+            element={<Results feature="tier-list" {...resultsProps} />}
           />
 
           <Route path="*" element={<NotFound />} />
         </Routes>
       </Box>
 
-      <Flex as="footer" direction="column" align="center" px="6" py="5" borderTopWidth="1px">
-        <Flex width="100%" direction={{ base: "column", md: "row" }} align="center" justify="space-between" gap="2">
+      <Flex
+        as="footer"
+        direction="column"
+        align="center"
+        px="6"
+        py="5"
+        borderTopWidth="1px"
+      >
+        <Flex
+          width="100%"
+          direction={{ base: "column", md: "row" }}
+          align="center"
+          justify="space-between"
+          gap="2"
+        >
           <Text color="fg.muted" textAlign="center">
             © {new Date().getFullYear()} MyGamingMap. MyGamingMap is not affiliated with Sony or PlayStation in any way.
           </Text>
+
           <Flex gap="4">
             <Link asChild>
               <RouterLink to="/faqs">FAQs</RouterLink>

@@ -35,6 +35,7 @@ public sealed class PsnGameProcessor
         "Sky Go",
         "SONY PICTURES CORE",
         "Twitch",
+        "MUBI",
         "Tubi: Free Movies & TV",
         "EA Play Hub",
         "Demand 5",

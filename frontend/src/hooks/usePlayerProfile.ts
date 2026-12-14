@@ -9,6 +9,12 @@ const STATIC_PATHS = new Set([
     "/update-npsso"
 ])
 
+const PROFILE_TABS = new Set([
+    "map",
+    "hall-of-fame",
+    "tier-list"
+])
+
 const SUMMARY_UNAVAILABLE_MESSAGE = "A summary couldn't be generated for this era."
 
 function getEraKey(start: string): string {
@@ -90,16 +96,24 @@ export function usePlayerProfile() {
     const [searchError, setSearchError] = useState("")
     const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null)
     const [analyticsLoadId, setAnalyticsLoadId] = useState(0)
-    const [activeTab, setActiveTab] = useState("")
 
     const searchedUsername = useRef<string | null>(null)
     const searchRequestId = useRef(0)
 
     const normalizedPathname = pathname.toLowerCase().replace(/\/+$/, "") || "/"
     const isStaticPage = STATIC_PATHS.has(normalizedPathname)
-    const routeUsername = isStaticPage
+
+    // The URL determines which profile and feature are currently active.
+    const profileMatch = isStaticPage
         ? null
-        : pathname.match(/^\/([^/]+)\/?$/)?.[1] ?? null
+        : pathname.match(
+            /^\/([^/]+)(?:\/(map|hall-of-fame|tier-list))?\/?$/i
+        )
+
+    const routeUsername = profileMatch?.[1] ?? null
+    const activeTab = profileMatch?.[2]?.toLowerCase() ?? (
+        routeUsername ? "map" : ""
+    )
     const isResultsPage = Boolean(routeUsername)
 
     const handleUsernameInput = () => setSearchError("")
@@ -107,7 +121,6 @@ export function usePlayerProfile() {
     const handleClearProfile = useCallback(() => {
         searchRequestId.current++
         setAnalytics(null)
-        setActiveTab("")
         setIsSearching(false)
         searchedUsername.current = null
     }, [])
@@ -117,7 +130,8 @@ export function usePlayerProfile() {
 
         setSearchError("")
         setAnalytics(null)
-        setActiveTab("")
+        searchedUsername.current = null
+        searchRequestId.current++
         navigate(`/${encodeURIComponent(username)}`)
     }
 
@@ -139,7 +153,6 @@ export function usePlayerProfile() {
             const preparedData = prepareAnalyticsForSummaryGeneration(data)
             setAnalytics(preparedData)
             setAnalyticsLoadId((current) => current + 1)
-            setActiveTab("map")
         } catch (error) {
             if (requestId !== searchRequestId.current) return
 
@@ -154,7 +167,7 @@ export function usePlayerProfile() {
         }
     }, [])
 
-    // Fetch analytics when entering a player profile.
+    // Fetch analytics when entering a player feature page.
     useEffect(() => {
         if (!routeUsername) {
             searchRequestId.current++
@@ -233,8 +246,8 @@ export function usePlayerProfile() {
         }
     }, [analytics?.map?.summaryJobId])
 
-    // Replace the requested username with the canonical PSN username.
-    // Updating the ref prevents the canonical route from triggering another request.
+    // Replace the requested username with the canonical PSN username,
+    // preserving whichever feature page was requested.
     useEffect(() => {
         if (
             routeUsername &&
@@ -243,11 +256,12 @@ export function usePlayerProfile() {
         ) {
             searchedUsername.current = analytics.username
 
-            navigate(`/${encodeURIComponent(analytics.username)}`, {
-                replace: true
-            })
+            navigate(
+                `/${encodeURIComponent(analytics.username)}/${activeTab}`,
+                { replace: true }
+            )
         }
-    }, [analytics, routeUsername, navigate])
+    }, [analytics, routeUsername, activeTab, navigate])
 
     // Return Home after a failed profile lookup.
     useEffect(() => {
@@ -275,11 +289,16 @@ export function usePlayerProfile() {
     }, [handleClearProfile])
 
     const handleTabChange = (tab: string) => {
-        if (!tab || !analytics?.username) return
+        const selectedTab = tab.toLowerCase()
 
-        setActiveTab(tab)
+        if (
+            !PROFILE_TABS.has(selectedTab) ||
+            !analytics?.username
+        ) {
+            return
+        }
 
-        const target = `/${encodeURIComponent(analytics.username)}`
+        const target = `/${encodeURIComponent(analytics.username)}/${selectedTab}`
 
         if (pathname !== target) {
             navigate(target)

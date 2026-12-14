@@ -16,18 +16,20 @@ const TierList = lazy(() =>
     import("../components/TierList").then(({ TierList }) => ({ default: TierList }))
 )
 
+type ResultsFeature = "map" | "hall-of-fame" | "tier-list"
+
 export default function Results({
+    feature,
     analytics,
     isSearching,
     searchError,
-    activeTab,
     eraProgress,
     componentProgress
 }: {
+    feature: ResultsFeature
     analytics: AnalyticsResponse | null
     isSearching: boolean
     searchError: string
-    activeTab: string
     eraProgress: ReturnType<typeof useEraProgress>
     componentProgress: ReturnType<typeof useComponentProgress>
 }) {
@@ -43,7 +45,9 @@ export default function Results({
             <Box flex="1" display="flex" flexDirection="column" justifyContent="center">
                 <Flex justify="center" align="center" flexDirection="column" gap="4">
                     <Spinner size="lg" animationDuration="0.5s" />
-                    <Text color="fg.muted" textAlign="center" className="shimmer-text" fontSize="md">Generating analytics...</Text>
+                    <Text color="fg.muted" textAlign="center" className="shimmer-text" fontSize="md">
+                        Generating analytics...
+                    </Text>
                 </Flex>
             </Box>
         )
@@ -66,7 +70,7 @@ export default function Results({
                     </Flex>
                 }
             >
-                {activeTab === "map" && analytics.map && (
+                {feature === "map" && analytics.map && (
                     <Map
                         eras={analytics.map.eras}
                         isCompleted={isCompleted}
@@ -77,11 +81,11 @@ export default function Results({
                     />
                 )}
 
-                {activeTab === "hall-of-fame" && (
+                {feature === "hall-of-fame" && (
                     <HallOfFame data={analytics.hallOfFame} />
                 )}
 
-                {activeTab === "tier-list" && analytics.tierList && (
+                {feature === "tier-list" && analytics.tierList && (
                     <TierList
                         ratingTiers={analytics.tierList.ratingTiers}
                         averageReviewRating={analytics.tierList.averageReviewRating}

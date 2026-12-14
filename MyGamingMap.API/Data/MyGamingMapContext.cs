@@ -15,6 +15,8 @@ public class MyGamingMapContext(DbContextOptions<MyGamingMapContext> options) : 
 
     public DbSet<EraSummaryCacheEntry> EraSummaryCacheEntries { get; set; }
 
+    public DbSet<PsnPlayerDataCacheEntry> PsnPlayerDataCacheEntries { get; set; }
+
     public DbSet<Franchise> Franchises { get; set; }
 
     public DbSet<GameEngine> GameEngines { get; set; }
@@ -76,6 +78,49 @@ public class MyGamingMapContext(DbContextOptions<MyGamingMapContext> options) : 
 
             entity.Property(entry => entry.ResultsJson)
                 .HasColumnType("jsonb");
+
+            entity.Property(entry => entry.CreatedAt)
+                .HasColumnType("timestamp with time zone");
+
+            entity.Property(entry => entry.UpdatedAt)
+                .HasColumnType("timestamp with time zone");
+        });
+
+        modelBuilder.Entity<PsnPlayerDataCacheEntry>(entity =>
+        {
+            entity.ToTable("psn_player_data_cache");
+
+            entity.HasKey(entry => entry.AccountId)
+                .HasName("pk_psn_player_data_cache");
+
+            entity.Property(entry => entry.AccountId)
+                .HasMaxLength(64)
+                .IsRequired();
+
+            entity.Property(entry => entry.OnlineId)
+                .HasMaxLength(64)
+                .IsRequired();
+
+            entity.Property(entry => entry.PlayedGamesJson)
+                .HasColumnType("jsonb");
+
+            entity.Property(entry => entry.TrophyTitlesJson)
+                .HasColumnType("jsonb");
+
+            entity.Property(entry => entry.ProcessedGamesJson)
+                .HasColumnType("jsonb");
+
+            entity.Property(entry => entry.PlayedGamesHeadJson)
+                .HasColumnType("jsonb");
+
+            entity.Property(entry => entry.TrophyTitlesHeadJson)
+                .HasColumnType("jsonb");
+
+            entity.Property(entry => entry.DataRevision)
+                .HasDefaultValue(0L);
+
+            entity.Property(entry => entry.ProcessedGamesVersion)
+                .HasDefaultValue(0);
 
             entity.Property(entry => entry.CreatedAt)
                 .HasColumnType("timestamp with time zone");

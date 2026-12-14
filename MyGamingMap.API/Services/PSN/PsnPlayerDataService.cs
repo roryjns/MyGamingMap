@@ -1,5 +1,6 @@
 using MyGamingMap.API.Services.PSN.Models;
 using System.Diagnostics;
+using System.Net;
 
 namespace MyGamingMap.API.Services.PSN;
 
@@ -24,7 +25,8 @@ public sealed class PsnPlayerDataService
     /// <summary>
     /// Retrieves trophy summaries for a collection of PSN played-game title IDs.
     /// Sony accepts at most five title IDs per request, so this method
-    /// normalises the input, removes duplicates and sends sequential batches.
+    /// normalises the input, removes duplicates and sends concurrent batches.
+    /// Transient HTTP failures are retried independently for each batch.
     /// The source title ID is retained because it is needed to associate each
     /// trophy summary with the corresponding played-game record.
     /// </summary>
@@ -81,11 +83,12 @@ public sealed class PsnPlayerDataService
             var batch = batches[batchIndex];
             var batchStopwatch = Stopwatch.StartNew();
 
-            var response = await _apiClient.GetTrophiesForSpecificTitlesAsync(
+            var response = await GetSpecificTitleTrophiesWithRetryAsync(
                 accountId,
                 batch,
-                includeNotEarnedTrophyIds: false,
-                cancellationToken: token);
+                batchIndex + 1,
+                batches.Length,
+                token);
 
             var results = new List<PsnSpecificTitleTrophy>();
 
@@ -139,6 +142,115 @@ public sealed class PsnPlayerDataService
     return finalResults;
 }
 
+    private const int SpecificTitleMaxAttempts = 3;
+    private const int SpecificTitleBaseRetryDelayMilliseconds = 500;
+
+    private async Task<PsnSpecificTitleTrophiesResponse> GetSpecificTitleTrophiesWithRetryAsync(
+        string accountId,
+        IReadOnlyCollection<string> titleIds,
+        int batchNumber,
+        int batchCount,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; attempt <= SpecificTitleMaxAttempts; attempt++)
+        {
+            try
+            {
+                return await _apiClient.GetTrophiesForSpecificTitlesAsync(
+                    accountId,
+                    titleIds,
+                    includeNotEarnedTrophyIds: false,
+                    cancellationToken: cancellationToken);
+            }
+            catch (PsnApiException ex) when (
+                ex.StatusCode is HttpStatusCode statusCode &&
+                IsRetryableStatusCode(statusCode))
+            {
+                if (attempt == SpecificTitleMaxAttempts)
+                {
+                    _logger.LogError(
+                        ex,
+                        "PSN specific-title trophy batch {BatchNumber}/{BatchCount} failed after {AttemptCount} attempts; giving up.",
+                        batchNumber,
+                        batchCount,
+                        attempt);
+
+                    throw;
+                }
+
+                var delay = GetSpecificTitleRetryDelay(attempt, ex.RetryAfter);
+
+                _logger.LogWarning(
+                    ex,
+                    "PSN specific-title trophy batch {BatchNumber}/{BatchCount} failed with retryable HTTP {StatusCode} on attempt {Attempt}/{MaxAttempts}; retrying in {DelayMilliseconds} ms.",
+                    batchNumber,
+                    batchCount,
+                    (int)statusCode,
+                    attempt,
+                    SpecificTitleMaxAttempts,
+                    (long)delay.TotalMilliseconds);
+
+                await Task.Delay(delay, cancellationToken);
+            }
+        }
+
+        // The loop either returns a response or throws the final API exception.
+        throw new InvalidOperationException("Specific-title trophy retry loop exited unexpectedly.");
+    }
+
+    private static bool IsRetryableStatusCode(HttpStatusCode statusCode) =>
+        statusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests ||
+        (int)statusCode is >= 500 and <= 599;
+
+    private static TimeSpan GetSpecificTitleRetryDelay(
+        int failedAttempt,
+        TimeSpan? retryAfter)
+    {
+        var exponentialDelay = TimeSpan.FromMilliseconds(
+            SpecificTitleBaseRetryDelayMilliseconds * Math.Pow(2, failedAttempt - 1));
+
+        var serverRequestedDelay = retryAfter is { } value && value > TimeSpan.Zero
+            ? value
+            : TimeSpan.Zero;
+
+        // Never retry before Retry-After. Add jitter to spread batches when
+        // many requests receive the same server response at once.
+        var delay = serverRequestedDelay > exponentialDelay
+            ? serverRequestedDelay
+            : exponentialDelay;
+        var jitter = TimeSpan.FromMilliseconds(Random.Shared.Next(100, 401));
+
+        return delay + jitter;
+    }
+
+    /// <summary>
+    /// Retrieves one page of the player's trophy-title history.
+    /// </summary>
+    public Task<PsnTrophyTitlesPage> GetTrophyTitlesPageAsync(
+        string accountId,
+        int pageSize = 800,
+        int offset = 0,
+        CancellationToken cancellationToken = default) =>
+        _apiClient.GetTrophyTitlesPageAsync(
+            accountId,
+            limit: pageSize,
+            offset: offset,
+            cancellationToken: cancellationToken);
+
+    /// <summary>
+    /// Retrieves one page of the player's played-game history.
+    /// </summary>
+    public Task<PsnPlayedGamesPage> GetPlayedGamesPageAsync(
+        string accountId,
+        int pageSize = 200,
+        int offset = 0,
+        CancellationToken cancellationToken = default) =>
+        _apiClient.GetPlayedGamesPageAsync(
+            accountId,
+            limit: pageSize,
+            offset: offset,
+            cancellationToken: cancellationToken);
+
     /// <summary>
     /// Retrieves every page of the player's trophy-title history by following
     /// the nextOffset supplied by Sony. These are raw PSN records: no platform
@@ -147,7 +259,8 @@ public sealed class PsnPlayerDataService
     public async Task<IReadOnlyList<PsnTrophyTitle>> GetAllTrophyTitlesAsync(
         string accountId,
         int pageSize = 800,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        PsnTrophyTitlesPage? firstPage = null)
     {
         if (string.IsNullOrWhiteSpace(accountId))
         {
@@ -168,6 +281,7 @@ public sealed class PsnPlayerDataService
         var offset = 0;
         int? reportedTotal = null;
         var pageNumber = 0;
+        var pendingFirstPage = firstPage;
 
         while (true)
         {
@@ -180,11 +294,12 @@ public sealed class PsnPlayerDataService
             }
 
             pageNumber++;
-            var page = await _apiClient.GetTrophyTitlesPageAsync(
+            var page = pendingFirstPage ?? await _apiClient.GetTrophyTitlesPageAsync(
                 accountId,
                 limit: pageSize,
                 offset: offset,
                 cancellationToken: cancellationToken);
+            pendingFirstPage = null;
 
             trophyTitles.AddRange(page.TrophyTitles);
             reportedTotal ??= page.TotalItemCount;
@@ -253,7 +368,8 @@ public sealed class PsnPlayerDataService
     public async Task<IReadOnlyList<PsnPlayedGame>> GetAllPlayedGamesAsync(
         string accountId,
         int pageSize = 200,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        PsnPlayedGamesPage? firstPage = null)
     {
         if (string.IsNullOrWhiteSpace(accountId))
         {
@@ -274,6 +390,7 @@ public sealed class PsnPlayerDataService
         var offset = 0;
         int? reportedTotal = null;
         var pageNumber = 0;
+        var pendingFirstPage = firstPage;
 
         while (true)
         {
@@ -286,11 +403,12 @@ public sealed class PsnPlayerDataService
             }
 
             pageNumber++;
-            var page = await _apiClient.GetPlayedGamesPageAsync(
+            var page = pendingFirstPage ?? await _apiClient.GetPlayedGamesPageAsync(
                 accountId,
                 limit: pageSize,
                 offset: offset,
                 cancellationToken: cancellationToken);
+            pendingFirstPage = null;
 
             games.AddRange(page.Titles);
             reportedTotal ??= page.TotalItemCount;

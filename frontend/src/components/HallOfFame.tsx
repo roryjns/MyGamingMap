@@ -362,7 +362,7 @@ export function HallOfFame({ data }: HallOfFameProps) {
     const hasContent = hasHourClubData || hasEntityData || releaseYearGames.length > 0
 
     return (
-        <Box w="full" maxW="120rem" mx="auto">
+        <Box w="full" maxW="90rem" mx="auto">
             <style>{`
                 @keyframes hall-of-fame-deal {
                     from { opacity: 0; transform: translateY(22px) scale(0.97); }
@@ -378,7 +378,7 @@ export function HallOfFame({ data }: HallOfFameProps) {
             `}</style>
             <Box mb={{ base: 6, md: 8 }} textAlign="center">
                 <Heading className="page-title">Hall of Fame</Heading>
-                <Text className="page-subtitle">Your all-time gaming achievements.</Text>
+                <Text className="page-subtitle">The games that define you.</Text>
             </Box>
 
             {!hasContent ? (

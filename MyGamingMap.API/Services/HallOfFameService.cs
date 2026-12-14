@@ -16,7 +16,9 @@ public static class HallOfFameService
 
     // Keep each ranking compact while returning separate top tens for both
     // frontend metrics so toggling cannot hide a differently ranked entity.
-    private const int MaxRankedEntities = 10;
+    private const int InitialRankedEntities = 5;
+    private const int ExpandedRankedEntities = 10;
+    private const int MinimumEntitiesForExpandedRanking = 30;
 
     public static HallOfFame CalculateHallOfFame(
         IReadOnlyCollection<EnrichedPlayerGame> enrichedGames,
@@ -299,10 +301,16 @@ public static class HallOfFameService
     }
 
     private static List<HallOfFameEntityEntry> RankEntities(
-        IEnumerable<MutableEntityTotal> entries)
+    IEnumerable<MutableEntityTotal> entries)
     {
-        return entries
-            .Take(MaxRankedEntities)
+        var rankedEntries = entries.ToList();
+
+        var resultCount = rankedEntries.Count >= MinimumEntitiesForExpandedRanking
+            ? ExpandedRankedEntities
+            : InitialRankedEntities;
+
+        return [.. rankedEntries
+            .Take(resultCount)
             .Select((entry, index) => new HallOfFameEntityEntry
             {
                 Rank = index + 1,
@@ -311,14 +319,13 @@ public static class HallOfFameService
                 GamesPlayed = entry.GamesPlayed,
                 RepresentativeGameName = entry.RepresentativeGame!.Name,
                 ImageUrl = entry.RepresentativeGame.Entry.ImageUrl
-            })
-            .ToList();
+            })];
     }
 
     private static List<MostPlayedGamePerReleaseYear> CalculateMostPlayedPerReleaseYear(
         IReadOnlyCollection<AggregatedIGDBGame> games)
     {
-        return games
+        return [.. games
             // HoursPlayed is the unrounded aggregate across PSN platform entries.
             // A release year is omitted when every game from that year has under
             // one hour of playtime.
@@ -356,15 +363,14 @@ public static class HallOfFameService
                         Platforms = mostPlayed.Entry.Platforms
                     }
                 };
-            })
-            .ToList();
+            })];
     }
 
     private static List<AggregatedIGDBGame> AggregateIGDBGames(
         IEnumerable<EnrichedPlayerGame> distinctGames,
         double totalPlaytimeHours)
     {
-        return distinctGames
+        return [.. distinctGames
             .Where(game => game.IGDBGame is not null)
             .GroupBy(game => game.IGDBGame!.IGDBId)
             .Select(group =>
@@ -383,8 +389,7 @@ public static class HallOfFameService
                     entry,
                     hoursPlayed,
                     playCount);
-            })
-            .ToList();
+            })];
     }
 
     private static int FloorHours(double hours) =>
@@ -419,13 +424,12 @@ public static class HallOfFameService
 
     private static List<string> GetPlatforms(IEnumerable<string?> platforms)
     {
-        return platforms
+        return [.. platforms
             .Where(platform => !string.IsNullOrWhiteSpace(platform))
             .SelectMany(platform => platform!.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(GetPlatformOrder)
-            .ThenBy(platform => platform, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            .ThenBy(platform => platform, StringComparer.OrdinalIgnoreCase)];
     }
 
     private static int GetPlatformOrder(string platform) => platform.ToUpperInvariant() switch

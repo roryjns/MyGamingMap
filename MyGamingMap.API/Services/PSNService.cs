@@ -36,6 +36,7 @@ public sealed class PSNService
 {
     private readonly PsnApiClient _apiClient;
     private readonly PsnPlayerDataService _playerDataService;
+    private readonly PsnPlayerDataCacheService _playerDataCacheService;
     private readonly PsnGameProcessor _gameProcessor;
     private readonly PsnAuthenticationService _authenticationService;
     private readonly PsnOptions _options;
@@ -44,6 +45,7 @@ public sealed class PSNService
     public PSNService(
         PsnApiClient apiClient,
         PsnPlayerDataService playerDataService,
+        PsnPlayerDataCacheService playerDataCacheService,
         PsnGameProcessor gameProcessor,
         PsnAuthenticationService authenticationService,
         IOptions<PsnOptions> options,
@@ -51,6 +53,7 @@ public sealed class PSNService
     {
         _apiClient = apiClient;
         _playerDataService = playerDataService;
+        _playerDataCacheService = playerDataCacheService;
         _gameProcessor = gameProcessor;
         _authenticationService = authenticationService;
         _options = options.Value;
@@ -103,18 +106,32 @@ public sealed class PSNService
                 };
             }
 
-            var playedGamesTask = _playerDataService.GetAllPlayedGamesAsync(
+            var playerData = await _playerDataCacheService.GetPlayerDataAsync(
                 profile.AccountId,
-                cancellationToken: cancellationToken);
+                profile.OnlineId,
+                cancellationToken);
 
-            var trophyTitlesTask = _playerDataService.GetAllTrophyTitlesAsync(
-                profile.AccountId,
-                cancellationToken: cancellationToken);
+            // An unchanged profile can return the previously merged collection
+            // directly, avoiding raw-cache deserialisation, title lookups and
+            // all subsequent PSN game-processing work.
+            if (playerData.CachedProcessedGames is not null)
+            {
+                _logger.LogInformation(
+                    "PSN processed-game cache hit for {OnlineId}: returning {GameCount} cached games.",
+                    profile.OnlineId,
+                    playerData.CachedProcessedGames.Count);
 
-            await Task.WhenAll(playedGamesTask, trophyTitlesTask);
+                return new PlayerGamesResult
+                {
+                    Auth = null,
+                    Found = true,
+                    Username = profile.OnlineId,
+                    Games = playerData.CachedProcessedGames.ToList()
+                };
+            }
 
-            var playedGames = await playedGamesTask;
-            var trophyTitles = await trophyTitlesTask;
+            var playedGames = playerData.PlayedGames;
+            var trophyTitles = playerData.TrophyTitles;
 
             stopwatch.Restart();
             var processingContext = _gameProcessor.Prepare(playedGames, trophyTitles);
@@ -191,6 +208,16 @@ public sealed class PSNService
                 stopwatch.ElapsedMilliseconds);
 
             var games = processingResult.Games;
+
+            // Processed-game caching is an optimisation, not a prerequisite for
+            // returning valid PSN data. A failed cache write is logged by the
+            // cache service but must not discard successfully processed games.
+            await _playerDataCacheService.SaveProcessedGamesAsync(
+                profile.AccountId,
+                playerData.DataRevision,
+                playerData.CanCacheProcessedGames,
+                games,
+                cancellationToken);
 
             return new PlayerGamesResult
             {
