@@ -1,9 +1,10 @@
 import { lazy, Suspense, useEffect, useMemo } from "react"
 import {
-  Text, Link, IconButton, Box, Flex, Heading, Tabs, useBreakpointValue
+  Text, Link, IconButton, Box, Flex, Tabs, useBreakpointValue
 } from "@chakra-ui/react"
 import { LuMenu } from "react-icons/lu"
 import { ColorModeButton } from './components/ui/color-mode'
+import BrandLogo from "./components/ui/BrandLogo"
 import { useColorMode } from './components/ui/color-mode-hooks'
 import {
   BrowserRouter,
@@ -50,6 +51,7 @@ function AppContent() {
     handleTabChange
   } = usePlayerProfile()
 
+  const isHomePage = pathname === "/"
   const eraStarts = useMemo(
     () => analytics?.map?.eras.map((era) => era.start) ?? [],
     [analytics]
@@ -86,8 +88,112 @@ function AppContent() {
     componentProgress
   }
 
+  const WAVE_WIDTH = 1560
+  const WAVE_LENGTH = 520
+  const WAVE_SEGMENTS = 12
+  const WAVE_PHASES_COUNT = 16
+
+  function createWavePath(phase: number, amplitude: number) {
+    const frequency = (2 * Math.PI) / WAVE_LENGTH
+    const step = WAVE_WIDTH / WAVE_SEGMENTS
+    const handle = step / 3
+
+    const points = Array.from({ length: WAVE_SEGMENTS + 1 }, (_, i) => {
+      const x = -60 + i * step
+      const angle = frequency * x + phase
+
+      return {
+        x,
+        y: amplitude * Math.sin(angle),
+        slope: amplitude * frequency * Math.cos(angle),
+      }
+    })
+
+    const commands = [`M ${points[0].x} ${points[0].y}`]
+
+    for (let i = 0; i < WAVE_SEGMENTS; i++) {
+      const start = points[i]
+      const end = points[i + 1]
+
+      commands.push(
+        `C ${start.x + handle} ${start.y + start.slope * handle} ` +
+        `${end.x - handle} ${end.y - end.slope * handle} ` +
+        `${end.x} ${end.y}`
+      )
+    }
+
+    return commands.join(" ")
+  }
+
+  function createWavePhases(amplitude: number) {
+    return Array.from(
+      { length: WAVE_PHASES_COUNT + 1 },
+      (_, i) => createWavePath(
+        (2 * Math.PI * i) / WAVE_PHASES_COUNT,
+        amplitude
+      )
+    )
+  }
+
+  const WAVE_PHASES = createWavePhases(24)
+  const MOBILE_WAVE_PHASES = createWavePhases(8)
+
   return (
-    <Box minH="100vh" display="flex" flexDirection="column">
+    <Box
+      minH="100vh"
+      height={isHomePage ? "100dvh" : undefined}
+      display="flex"
+      flexDirection="column"
+      overflow={isHomePage ? "hidden" : undefined}
+    >
+      {/* Global animated route map */}
+      <Box
+        position="fixed"
+        inset="0"
+        zIndex={-1}
+        pointerEvents="none"
+        overflow="hidden"
+        aria-hidden="true"
+        color="brand.dark_blue"
+        opacity={0.05}
+        _dark={{
+          color: "brand.blue",
+          opacity: 0.1,
+        }}
+      >
+        <svg
+          className="logo-route app-wave-pattern"
+          viewBox="0 0 1440 1000"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          {[
+            { name: "desktop", phases: WAVE_PHASES },
+            { name: "mobile", phases: MOBILE_WAVE_PHASES },
+          ].map(({ name, phases }) => (
+            <g key={name} className={`app-wave-${name}`}>
+              {Array.from({ length: 10 }, (_, index) => (
+                <g
+                  key={index}
+                  transform={`translate(0 ${50 + index * 100})`}
+                >
+                  <path d={phases[0]}>
+                    <animate
+                      attributeName="d"
+                      values={phases.join(";")}
+                      dur="20s"
+                      begin={`${-index * 2.5}s`}
+                      calcMode="linear"
+                      repeatCount="indefinite"
+                    />
+                  </path>
+                </g>
+              ))}
+            </g>
+          ))}
+        </svg>
+      </Box>
+
       <Flex
         as="header"
         bg="bg"
@@ -103,24 +209,7 @@ function AppContent() {
         borderBottomWidth="1px"
       >
         <RouterLink to="/" onClick={handleClearProfile}>
-          <Box>
-            <Heading
-              size="md"
-              fontFamily="'logo-font'"
-              fontSize="1.4rem"
-              letterSpacing="-0.02em"
-            >
-              MyGamingMap
-            </Heading>
-            <svg
-              className="logo-route"
-              margin-top="5px"
-              viewBox="0 0 300 35"
-              aria-hidden="true"
-            >
-              <path d="M 8 28 Q 150 2 292 28" />
-            </svg>
-          </Box>
+          <BrandLogo />
         </RouterLink>
 
         {/* Desktop navigation */}
@@ -213,11 +302,13 @@ function AppContent() {
       <Box
         as="main"
         flex="1"
+        minH={isHomePage ? "0" : undefined}
         display="flex"
         width="100%"
         mx="auto"
         flexDirection="column"
-        p="10"
+        overflow={isHomePage ? "hidden" : undefined}
+        p={isHomePage ? 0 : 10}
       >
         <Routes>
           <Route
@@ -262,6 +353,9 @@ function AppContent() {
 
       <Flex
         as="footer"
+        position="relative"
+        zIndex={1}
+        bg="bg"
         direction="column"
         align="center"
         px="6"

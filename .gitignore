@@ -141,8 +141,6 @@ debug/
 # Scraping progress and generated datasets — contain scraped
 # PlayStation usernames and benchmarking data.
 Scraping/
-benchmark_results.jsonl
-benchmark_progress.txt
 
 # ==========================================
 # Database

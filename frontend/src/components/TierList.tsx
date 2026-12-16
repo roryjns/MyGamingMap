@@ -98,6 +98,7 @@ export function TierList({ ratingTiers, averageReviewRating, averageReviewTier }
                 overflow="hidden"
                 borderRadius="xl"
                 borderWidth="1px"
+                bg="bg"
                 maxWidth="120rem"
                 mx="auto"
             >

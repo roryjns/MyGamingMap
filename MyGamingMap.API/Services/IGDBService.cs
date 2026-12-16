@@ -3,6 +3,7 @@ using IGDB;
 using IGDB.Models;
 using System.Diagnostics;
 using System.Text.Json;
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging;
 
 namespace MyGamingMap.API.Services;
@@ -67,6 +68,7 @@ public class IGDBService
         """;
 
     private readonly DatabaseService databaseService;
+    private readonly ReviewRatingNormalizationOptions reviewRatingNormalizationOptions;
 
 #if DEBUG
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -84,6 +86,9 @@ public class IGDBService
         this.databaseService = databaseService;
         this.requestGate = requestGate;
         _logger = logger;
+        reviewRatingNormalizationOptions = configuration
+            .GetSection(ReviewRatingNormalizationOptions.SectionName)
+            .Get<ReviewRatingNormalizationOptions>() ?? new ReviewRatingNormalizationOptions();
 
         var clientId = configuration["IGDB:ClientId"];
         var clientSecret = configuration["IGDB:ClientSecret"];
@@ -104,6 +109,25 @@ public class IGDBService
             cancellationToken: cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Keep raw IGDB values in PostgreSQL. Once enrichment is complete,
+        // replace the in-memory DTO rating with the normalised value so every
+        // downstream analytics service consumes the same adjusted score.
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        foreach (var enrichedGame in result.EnrichedGames)
+        {
+            if (enrichedGame.IGDBGame?.ReviewRating is not { } rawRating)
+                continue;
+
+            var releaseDate = GameMetadataService.GetReleaseDateForReviewRating(enrichedGame);
+            enrichedGame.IGDBGame.ReviewRating = ReviewRatingNormalizer.Normalize(
+                rawRating,
+                enrichedGame.IGDBGame.ReviewCount,
+                releaseDate,
+                today,
+                reviewRatingNormalizationOptions);
+        }
+
         return result.EnrichedGames;
     }
 
@@ -224,20 +248,54 @@ public class IGDBService
             "IGDB known unknowns: skipped {Skipped} games from unmapped candidates.",
             skippedFailedLookups);
 
-        // Limit concurrent requests to IGDB.
+        // Limit concurrent requests to IGDB. If one lookup fails after its
+        // request-level retries, cancel sibling lookups that are queued or
+        // waiting for the global request gate. Without this, thousands of
+        // already-created tasks could continue issuing requests after the
+        // current profile is already known to have failed.
         using var concurrencyLimiter = new SemaphoreSlim(6);
+        using var lookupBatchCancellation =
+            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Exception? lookupBatchFailure = null;
+        var currentBatchCancellation = lookupBatchCancellation;
 
-        async Task<T?> ExecuteLimited<T>(Func<Task<T?>> operation)
+        async Task<T?> ExecuteLimited<T>(Func<CancellationToken, Task<T?>> operation)
         {
-            await concurrencyLimiter.WaitAsync(cancellationToken);
+            var batchToken = currentBatchCancellation.Token;
+            await concurrencyLimiter.WaitAsync(batchToken);
 
             try
             {
-                return await operation();
+                return await operation(batchToken);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                Interlocked.CompareExchange(ref lookupBatchFailure, exception, null);
+                currentBatchCancellation.Cancel();
+                throw;
             }
             finally
             {
                 concurrencyLimiter.Release();
+            }
+        }
+
+        static async Task<T[]> AwaitLookupBatchAsync<T>(
+            IEnumerable<Task<T>> tasks,
+            Func<Exception?> getFailure)
+        {
+            try
+            {
+                return await Task.WhenAll(tasks);
+            }
+            catch
+            {
+                // Prefer the first real lookup error over the cancellation
+                // exceptions raised in sibling tasks after the batch is stopped.
+                var failure = getFailure();
+                if (failure is not null)
+                    ExceptionDispatchInfo.Capture(failure).Throw();
+                throw;
             }
         }
 
@@ -266,13 +324,15 @@ public class IGDBService
             PlayerGames = group.ToList(),
 
             IGDBGame = await ExecuteLimited(
-                () => LookupByConceptId(
+                token => LookupByConceptId(
                     group.Key.ConceptId!.Value,
                     group.Key.Platform,
-                    cancellationToken))
+                    token))
         });
 
-        var conceptLookupResults = await Task.WhenAll(conceptLookupTasks);
+        var conceptLookupResults = await AwaitLookupBatchAsync(
+            conceptLookupTasks,
+            () => lookupBatchFailure);
         cancellationToken.ThrowIfCancellationRequested();
 
         var matchedConceptGames = 0;
@@ -334,18 +394,30 @@ public class IGDBService
             PlayerGame = playerGame,
 
             IGDBGame = await ExecuteLimited(
-                () => LookupByName(
+                token => LookupByName(
                     playerGame.Name,
                     playerGame.Platform,
-                    cancellationToken))
+                    token))
         });
 
-        var nameLookupResults = await Task.WhenAll(nameLookupTasks);
-        cancellationToken.ThrowIfCancellationRequested();
+        // Reset the batch cancellation source for the independent name-fallback
+        // stage. The concept stage completed successfully if execution reached here.
+        var unmatchedAfterName = new List<PlayerGame>();
+        var matchedByNameCount = 0;
+        lookupBatchFailure = null;
+        currentBatchCancellation =
+            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using (currentBatchCancellation)
+        {
+            var nameLookupResults = await AwaitLookupBatchAsync(
+                nameLookupTasks,
+                () => lookupBatchFailure);
+            cancellationToken.ThrowIfCancellationRequested();
 
-        var matchedByName = nameLookupResults
-            .Where(result => result.IGDBGame is not null)
-            .ToList();
+            var matchedByName = nameLookupResults
+                .Where(result => result.IGDBGame is not null)
+                .ToList();
+            matchedByNameCount = matchedByName.Count;
 
         foreach (var result in matchedByName)
         {
@@ -367,10 +439,11 @@ public class IGDBService
             });
         }
 
-        var unmatchedAfterName = nameLookupResults
-            .Where(result => result.IGDBGame is null)
-            .Select(result => result.PlayerGame)
-            .ToList();
+            unmatchedAfterName = nameLookupResults
+                .Where(result => result.IGDBGame is null)
+                .Select(result => result.PlayerGame)
+                .ToList();
+        }
 
         foreach (var playerGame in unmatchedAfterName)
         {
@@ -398,11 +471,11 @@ public class IGDBService
         unmatchedGames = originalPlayerGameCount
             - databaseHits
             - matchedConceptGames
-            - matchedByName.Count;
+            - matchedByNameCount;
 
         _logger.LogInformation(
             "IGDB name fallback: matched {Matched}/{Total} games.",
-            matchedByName.Count,
+            matchedByNameCount,
             nameLookups);
 
         _logger.LogInformation(

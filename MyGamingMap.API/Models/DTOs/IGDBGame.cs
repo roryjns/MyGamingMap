@@ -30,6 +30,10 @@ public class IGDBGame
 
     public int? PEGI_Rating { get; set; }
 
+    /// <summary>
+    /// Normalised review rating used by analytics. The raw IGDB value remains
+    /// stored in the database and is normalised after enrichment.
+    /// </summary>
     public double? ReviewRating { get; set; }
 
     public int? ReviewCount { get; set; }

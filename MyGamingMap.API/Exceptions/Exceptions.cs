@@ -12,5 +12,8 @@ public class PlayerNotFoundException()
 public class NoGamesFoundException()
     : Exception("No games found for this user.");
 
-public class RateLimitExceededException()
-    : Exception("Rate limit reached. Please wait before sending any more requests.");
+public class RateLimitExceededException(TimeSpan? retryAfter = null)
+    : Exception("Rate limit reached. Please wait before sending any more requests.")
+{
+    public TimeSpan? RetryAfter { get; } = retryAfter;
+}

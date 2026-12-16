@@ -122,9 +122,9 @@ public static class TierListService
 
         var tierGames = distinctIGDBGames
             .Where(game => IsInTier(game, minimumRating, maximumRating))
-            .OrderByDescending(game => game.IGDBGame!.ReviewCount.GetValueOrDefault())
-            .Take(MaxGamesPerTier)
             .OrderByDescending(game => game.IGDBGame!.ReviewRating!.Value)
+            .ThenByDescending(game => game.IGDBGame!.ReviewCount.GetValueOrDefault())
+            .Take(MaxGamesPerTier)
             .Select(game => new TierListEntry
             {
                 Label = game.IGDBGame!.Name,

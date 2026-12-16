@@ -49,9 +49,10 @@ public class MyGamingMapContext(DbContextOptions<MyGamingMapContext> options) : 
             .HasIndex(c => c.Name)
             .IsUnique();
 
+        // IGDB company names are not guaranteed to be unique. The IGDB company
+        // ID is the entity identity; keep a non-unique index for name lookups.
         modelBuilder.Entity<Company>()
-            .HasIndex(c => c.Name)
-            .IsUnique();
+            .HasIndex(c => c.Name);
 
         modelBuilder.Entity<FailedLookup>()
             .HasIndex(f => new { f.Name, f.Platform })

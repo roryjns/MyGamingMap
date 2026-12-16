@@ -11,7 +11,8 @@ namespace MyGamingMap.API.Controllers;
 public class PlayerController(
     PlayerService playerService,
     RateLimiter rateLimiter,
-    EraSummaryCacheService summaryCache) : ControllerBase
+    EraSummaryCacheService summaryCache,
+    IHostApplicationLifetime applicationLifetime) : ControllerBase
 {
     private readonly PlayerService playerService = playerService;
     private readonly RateLimiter rateLimiter = rateLimiter;
@@ -107,7 +108,7 @@ public class PlayerController(
             return NotFound();
         }
 
-        await playerService.BenchmarkTest(HttpContext.RequestAborted);
+        await playerService.BenchmarkTest(applicationLifetime.ApplicationStopping);
         return Ok();
     }
 

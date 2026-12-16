@@ -4,6 +4,54 @@ namespace MyGamingMap.API.Services;
 
 public class GameMetadataService
 {
+    /// <summary>
+    /// Gets the release date used for review-rating age adjustments. Prefer
+    /// release dates for the player's platform and worldwide dates, but do not
+    /// constrain the result by the player's first-play date: rating age is based
+    /// on the game's actual release, not when this player started it.
+    /// </summary>
+    public static DateOnly? GetReleaseDateForReviewRating(EnrichedPlayerGame game)
+    {
+        var releaseDates = game.IGDBGame?.ReleaseDates;
+        if (releaseDates == null || releaseDates.Count == 0)
+            return null;
+
+        var candidates = releaseDates
+            .Where(release => release.Date.HasValue)
+            .ToList();
+
+        if (candidates.Count == 0)
+            return null;
+
+        var playerPlatforms = (game.PlayerGame.Platform ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (playerPlatforms.Count > 0)
+        {
+            var platformDates = candidates
+                .Where(release =>
+                    !string.IsNullOrWhiteSpace(release.Platform) &&
+                    playerPlatforms.Contains(release.Platform))
+                .ToList();
+
+            if (platformDates.Count > 0)
+                candidates = platformDates;
+        }
+
+        var worldwideDates = candidates
+            .Where(release => string.Equals(
+                release.Region,
+                "worldwide",
+                StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (worldwideDates.Count > 0)
+            candidates = worldwideDates;
+
+        return candidates.Min(release => release.Date);
+    }
+
     public static DateOnly? GetReleaseDate(EnrichedPlayerGame game)
     {
         var releaseDates = game.IGDBGame?.ReleaseDates;

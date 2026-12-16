@@ -506,7 +506,7 @@ export function Map({
                         <Text className="page-subtitle">Your gaming journey.</Text>
                     </Box>
 
-                    <Box ref={containerRef} position="relative" overflow="hidden" borderRadius="xl" borderWidth="1px" maxWidth="120rem" mx="auto"
+                    <Box ref={containerRef} bg="bg" position="relative" overflow="hidden" borderRadius="xl" borderWidth="1px" maxWidth="120rem" mx="auto"
                         style={{
                             opacity: mapVisible ? 1 : 0,
                             transition: "opacity 0.5s ease-in",

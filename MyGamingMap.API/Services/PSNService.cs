@@ -17,6 +17,7 @@ public class PlayerGamesResult
     public bool? Auth { get; set; }
     public bool Found { get; set; }
     public string? Username { get; set; }
+    public string? FailureReason { get; set; }
     public List<PlayerGame> Games { get; set; } = [];
 }
 
@@ -77,6 +78,7 @@ public sealed class PSNService
             return new PlayerGamesResult
             {
                 Found = false,
+                FailureReason = "invalid_username",
                 Games = []
             };
         }
@@ -102,6 +104,7 @@ public sealed class PSNService
                 return new PlayerGamesResult
                 {
                     Found = false,
+                    FailureReason = "not_found",
                     Games = []
                 };
             }
@@ -110,25 +113,6 @@ public sealed class PSNService
                 profile.AccountId,
                 profile.OnlineId,
                 cancellationToken);
-
-            // An unchanged profile can return the previously merged collection
-            // directly, avoiding raw-cache deserialisation, title lookups and
-            // all subsequent PSN game-processing work.
-            if (playerData.CachedProcessedGames is not null)
-            {
-                _logger.LogInformation(
-                    "PSN processed-game cache hit for {OnlineId}: returning {GameCount} cached games.",
-                    profile.OnlineId,
-                    playerData.CachedProcessedGames.Count);
-
-                return new PlayerGamesResult
-                {
-                    Auth = null,
-                    Found = true,
-                    Username = profile.OnlineId,
-                    Games = playerData.CachedProcessedGames.ToList()
-                };
-            }
 
             var playedGames = playerData.PlayedGames;
             var trophyTitles = playerData.TrophyTitles;
@@ -209,16 +193,6 @@ public sealed class PSNService
 
             var games = processingResult.Games;
 
-            // Processed-game caching is an optimisation, not a prerequisite for
-            // returning valid PSN data. A failed cache write is logged by the
-            // cache service but must not discard successfully processed games.
-            await _playerDataCacheService.SaveProcessedGamesAsync(
-                profile.AccountId,
-                playerData.DataRevision,
-                playerData.CanCacheProcessedGames,
-                games,
-                cancellationToken);
-
             return new PlayerGamesResult
             {
                 // Auth remains nullable to preserve the prior success payload shape.
@@ -238,6 +212,7 @@ public sealed class PSNService
             {
                 Auth = false,
                 Found = false,
+                FailureReason = "authentication_failed",
                 Games = []
             };
         }
@@ -251,6 +226,7 @@ public sealed class PSNService
             {
                 Auth = false,
                 Found = false,
+                FailureReason = "authentication_failed",
                 Games = []
             };
         }
@@ -259,7 +235,7 @@ public sealed class PSNService
             _logger.LogWarning(
                 "PSN rate-limited player data retrieval. Retry-After: {RetryAfter}.",
                 exception.RetryAfter);
-            throw new RateLimitExceededException();
+            throw new RateLimitExceededException(exception.RetryAfter);
         }
         catch (PsnApiException exception) when (exception.StatusCode == HttpStatusCode.Forbidden)
         {
@@ -272,6 +248,7 @@ public sealed class PSNService
             {
                 Found = true,
                 Username = profile?.OnlineId ?? username,
+                FailureReason = "private_or_restricted",
                 Games = []
             };
         }
@@ -341,7 +318,7 @@ public sealed class PSNService
             _logger.LogWarning(
                 "PSN rate-limited NPSSO validation. Retry-After: {RetryAfter}.",
                 exception.RetryAfter);
-            throw new RateLimitExceededException();
+            throw new RateLimitExceededException(exception.RetryAfter);
         }
         catch (PsnApiException exception) when (
             exception.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
