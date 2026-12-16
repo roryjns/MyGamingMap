@@ -42,6 +42,7 @@ export default function UpdateNPSSO() {
                     w="100%"
                     maxW="350px"
                     mx="auto"
+                    bg="bg"
                     invalid={!!error}
                 >
                     <Group attached w="100%">
@@ -49,7 +50,7 @@ export default function UpdateNPSSO() {
                             zIndex={1}
                             fontSize="md"
                             type="password"
-                            placeholder="Enter your NPSSO token"
+                            placeholder="Enter your NPSSO token."
                             value={npsso}
                             onChange={(e) => {
                                 setNpsso(e.target.value)
